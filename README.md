@@ -128,6 +128,25 @@ Key mechanisms include:
 
 Abyssal treats ZFS as the **source of truth for storage reliability**.
 
+On top of that, every mount checks the artifact against the manifest: the
+published `archive_sha256` (the hash of the bytes actually stored, so
+ciphertext for an encrypted dataset) is recomputed before the dwarfs
+driver is handed the file, and a mismatch is refused as `data_loss` with
+nothing mounted. This is what covers the `dir` release backend, where no
+ZFS scrub is watching. `ABYSSAL_VERIFY_ON_MOUNT=false` turns it off for a
+store whose storage layer already verifies; a publish skips it right
+after hashing the same bytes itself.
+
+This is a **corruption** check, not authenticity: a digest stored next to
+the data it describes cannot prove who wrote either. A tampered archive
+plus a rewritten manifest would verify. Proving provenance needs a
+signature over the manifest — designed under Post-Quantum Cryptography,
+not built.
+
+Reads are time-boxed (`ABYSSAL_READ_TIMEOUT_MS`, default 10000): a corrupt
+block behind a FUSE mount makes a read hang rather than fail, and the
+deadline is what keeps that from pinning a gRPC handler.
+
 ---
 
 # Architecture
