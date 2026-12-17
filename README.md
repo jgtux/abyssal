@@ -319,8 +319,8 @@ Profiles define how artifacts are built and how they are stored.
 
 Optimized for **read throughput and low CPU overhead**.
 
-- **DwarFS:** fast compression (`zstd` low or medium)
-- **ZFS:** `lz4` or disabled
+- **DwarFS:** `-l 4` (`zstd:11`, 4 MiB blocks)
+- **ZFS:** `off`
 
 Best for:
 
@@ -334,7 +334,7 @@ This profile prioritizes **fast decompression and minimal read latency**.
 
 General-purpose profile providing **good compression with moderate CPU cost**.
 
-- **DwarFS:** `zstd` medium compression
+- **DwarFS:** `-l 8` (`lzma:9`, 16 MiB blocks)
 - **ZFS:** `lz4`
 
 Best for:
@@ -349,8 +349,8 @@ Balanced is intended to be the **default profile**, offering a compromise betwee
 
 Optimized for **maximum storage efficiency**.
 
-- **DwarFS:** aggressive compression (`zstd` high or optionally `lzma`)
-- **ZFS:** compression disabled or `lz4`
+- **DwarFS:** `-l 9` (`lzma:9`, 64 MiB blocks)
+- **ZFS:** `off`
 
 Best for:
 
@@ -361,21 +361,34 @@ Best for:
 Using **LZMA** can significantly reduce dataset size but increases decompression time and CPU usage.  
 It is therefore recommended only for datasets that are **rarely accessed**.
 
+`mkdwarfs -l` is not a dial: each level bundles a different compression
+algorithm *and* block size, which is why Balanced is `-l 8` rather than the
+midpoint `-l 7` — at 64 MiB of text, `-l 7` takes 18.6 s for 7.2x while
+`-l 8` takes 12.9 s for 7.6x. See Benchmarking.
+
 ---
 
 # Dynamic Compression Behavior
 
-When storage pools approach capacity, Abyssal can adjust compression strategies for new dataset publications.
-
-Example policy:
+Automatic selection stays at **balanced** at any pool usage. An earlier
+design escalated to stronger profiles as a pool filled (70% → stronger,
+85% → archive); it was removed after measuring what that actually bought:
 
 ```
-Pool usage < 70% → balanced profile
-Pool usage > 70% → stronger compression
-Pool usage > 85% → archive profile
+Pool usage < 70% → balanced    (unchanged)
+Pool usage > 70% → balanced    (was: archive)
 ```
 
-Existing artifacts remain immutable, but new releases can be generated with stronger compression settings.
+On 64 MiB of text, level 9 over level 8 is 3% of archive size for 3.8x the
+publish CPU; on a 30%-incompressible dataset it is 0% for 2.6x. Ratio
+saturates while the cost per extra point explodes, and capacity is the wrong
+lever anyway — compression level saves kilobytes where retention or another
+pool saves gigabytes. Existing artifacts remain immutable, and a stronger
+profile is always available explicitly per publish.
+
+A capacity-aware policy would have to look at the artifact's own
+compressibility (manifest `entries` vs. archive size) rather than the pool,
+which is where this goes if it comes back.
 
 ---
 
@@ -474,9 +487,10 @@ it via the DwarFS FUSE driver, and read byte ranges back out of it over
 gRPC; see Getting Started above. Optional per-dataset encryption
 (AES-256-GCM) with recovery via a BIP39-style phrase and/or Shamir's Secret
 Sharing; see Encryption above. Compression profiles (Hot/Balanced/Archive)
-can be selected explicitly per publish, or left to the dynamic
-pool-capacity-based policy; see Compression Profiles and Dynamic
-Compression Behavior above. The release store can be a plain directory or
+can be selected explicitly per publish, or left to the default-balanced
+automatic policy (see Compression Profiles and Dynamic Compression Behavior
+above — there is no capacity-based escalation, deliberately). The release
+store can be a plain directory or
 real per-version ZFS datasets with a `@published` snapshot each; see
 Release Store above.
 
