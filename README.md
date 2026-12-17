@@ -14,11 +14,11 @@ Abyssal is a single Elixir service (`manager/`) plus its gRPC contract
 (`proto/`). It owns the dataset lifecycle, the external API, DwarFS FUSE
 mounts, and ZFS monitoring (extends
 [jgtux/grpc-zfs-monitor-demo](https://github.com/jgtux/grpc-zfs-monitor-demo)).
-DwarFS itself is used through its stable CLIs — `mkdwarfs` to build
-archives, the `dwarfs` FUSE driver to mount them — not a native binding.
+DwarFS itself is used through its stable CLIs (`mkdwarfs` to build
+archives, the `dwarfs` FUSE driver to mount them), not a native binding.
 
 Requirements: Elixir ≥ 1.17, [DwarFS](https://github.com/mhx/dwarfs)
-(`mkdwarfs`, `dwarfs`; distro package or an upstream static release — CI
+(`mkdwarfs`, `dwarfs`; distro package or an upstream static release, CI
 pins one), and `fuse3`.
 
 ```sh
@@ -35,7 +35,7 @@ cd manager && mix escript.build && ./abyssal demo
 byte range back out through the API, and compares it against the source
 file. `demo --encrypt` runs the same check against an
 encrypted dataset, verifying the raw key, recovery phrase, and Shamir
-shares each independently decrypt correctly — see Encryption below.
+shares each independently decrypt correctly; see Encryption below.
 
 ---
 
@@ -139,18 +139,18 @@ Dataset encryption is **opt-in** (`publish --encrypt`) and per-dataset: each
 publish generates its own random AES-256-GCM key, and the whole `.dwarfs`
 archive is encrypted at rest under that key.
 
-The manager never stores keys. At publish time it prints the raw key once —
+The manager never stores keys. At publish time it prints the raw key once:
 save it, or one of the recovery forms below, or the dataset becomes
 unreadable:
 
-- **Recovery phrase** — a 24-word BIP39-style mnemonic encoding the key
+- **Recovery phrase**: a 24-word BIP39-style mnemonic encoding the key
   directly (no PBKDF2 stretching; this recovers one fixed key, not a wallet
   seed tree).
-- **Key splitting** — Shamir's Secret Sharing, k-of-n threshold (default
+- **Key splitting**: Shamir's Secret Sharing, k-of-n threshold (default
   3-of-5). Any `k` of the `n` shares reconstruct the key; fewer than `k`
   reveal nothing about it.
 
-Recovery isn't a separate "disaster" code path — every `read-range` and
+Recovery isn't a separate "disaster" code path: every `read-range` and
 `mount` call supplies key material in one of three equivalent forms
 (`--key`, `--phrase`, or `--shares`), and the manager resolves whichever
 was given down to the raw key. A wrong key and an insufficient set of
@@ -159,9 +159,9 @@ the request is rejected. (A mistyped phrase is usually caught even
 earlier, by the phrase's own checksum.)
 
 Encrypted datasets are never mounted automatically. Mounting one decrypts
-the archive into `ABYSSAL_DECRYPT_ROOT` — RAM-backed tmpfs by default
-(`/dev/shm/abyssal`, mode `0700`/`0600`), so plaintext never touches
-persistent storage — for as long as it stays mounted. The key therefore
+the archive into `ABYSSAL_DECRYPT_ROOT` (RAM-backed tmpfs by default:
+`/dev/shm/abyssal`, mode `0700`/`0600`), so plaintext never touches
+persistent storage, for as long as it stays mounted. The key therefore
 gates *mounting*: while mounted, anything allowed into the mountpoint can
 read it. API reads still require the key on every call, checked against
 the key it was mounted with. `unmount`, or stopping the manager, wipes the
@@ -190,11 +190,11 @@ format is the fix if datasets outgrow that.
 
 # Post-Quantum Cryptography
 
-AES-256-GCM remains secure against quantum computers (Grover's algorithm reduces its effective security to 128 bits — still safe). The risk is **key distribution**: a quantum attacker who captures a dataset key today could decrypt the archive later. PQC hardens the key layer without touching the performant AES-GCM data path.
+AES-256-GCM remains secure against quantum computers (Grover's algorithm reduces its effective security to 128 bits, still safe). The risk is **key distribution**: a quantum attacker who captures a dataset key today could decrypt the archive later. PQC hardens the key layer without touching the performant AES-GCM data path.
 
 ## ML-KEM key wrapping
 
-When a key must leave the manager — shared with a collaborator, backed up to a remote vault, or stored in a manifest — wrap it under ML-KEM-768 instead of exposing the raw AES key.
+When a key must leave the manager (shared with a collaborator, backed up to a remote vault, or stored in a manifest), wrap it under ML-KEM-768 instead of exposing the raw AES key.
 
 ```sh
 ./abyssal publish --name mydata --version v1 --source ./data \
@@ -246,7 +246,7 @@ PQC-aware recovery extends the existing BIP39 mnemonic to encode both the AES ke
 | Later | Add `--sign` / `--verify` for manifest provenance |
 | Post-2030 | Make PQC wrapping the default |
 
-PQC fields in the manifest are optional — older clients ignore them and fall back to legacy key material.
+PQC fields in the manifest are optional: older clients ignore them and fall back to legacy key material.
 
 ---
 
@@ -395,11 +395,11 @@ Abyssal is currently in **early experimental development**.
 
 Working today: publish a directory as a dataset (via `mkdwarfs`), mount
 it via the DwarFS FUSE driver, and read byte ranges back out of it over
-gRPC — see Getting Started above. Optional per-dataset encryption
+gRPC; see Getting Started above. Optional per-dataset encryption
 (AES-256-GCM) with recovery via a BIP39-style phrase and/or Shamir's Secret
-Sharing — see Encryption above. Compression profiles (Hot/Balanced/Archive)
+Sharing; see Encryption above. Compression profiles (Hot/Balanced/Archive)
 can be selected explicitly per publish, or left to the dynamic
-pool-capacity-based policy — see Compression Profiles and Dynamic
+pool-capacity-based policy; see Compression Profiles and Dynamic
 Compression Behavior above.
 
 Not yet built: real ZFS pool integration (the release store is a plain
