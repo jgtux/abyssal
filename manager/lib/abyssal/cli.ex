@@ -22,6 +22,7 @@ defmodule Abyssal.CLI do
 
       ./abyssal mount --name hello --version v1 --key <hex from publish>
       ./abyssal unmount --name hello --version v1
+      ./abyssal verify --name hello --version v1
   """
 
   def main(args) do
@@ -32,6 +33,7 @@ defmodule Abyssal.CLI do
       ["read-range" | rest] -> read_range(rest)
       ["mount" | rest] -> mount(rest)
       ["unmount" | rest] -> unmount(rest)
+      ["verify" | rest] -> verify(rest)
       ["recover-key" | rest] -> recover_key(rest)
       ["demo" | rest] -> demo(rest)
       _ -> usage()
@@ -156,6 +158,34 @@ defmodule Abyssal.CLI do
 
       {:error, reason} ->
         IO.puts(:stderr, "unmount failed: #{inspect(reason)}")
+        System.halt(1)
+    end
+  end
+
+  defp verify(args) do
+    opts =
+      parse(args,
+        name: :string,
+        version: :string,
+        key: :string,
+        phrase: :string,
+        shares: :keep
+      )
+
+    case call_verify(opts[:name], opts[:version], key_material_from_opts(opts)) do
+      {:ok, resp} ->
+        # "unverified" blocks (an encrypted archive with no key material)
+        # is not a failure: the digest was checked and nothing was wrong.
+        ok? = resp.sha256_ok and resp.blocks in ["ok", "unverified"]
+
+        IO.puts("#{opts[:name]}@#{opts[:version]}: #{if ok?, do: "OK", else: "FAILED"}")
+        IO.puts("  sha256: #{if resp.sha256_ok, do: "ok", else: "MISMATCH"}")
+        IO.puts("  blocks: #{resp.blocks}")
+        if resp.detail != "", do: IO.puts("  detail: #{resp.detail}")
+        System.halt(if ok?, do: 0, else: 1)
+
+      {:error, reason} ->
+        IO.puts(:stderr, "verify failed: #{inspect(reason)}")
         System.halt(1)
     end
   end
@@ -350,6 +380,18 @@ defmodule Abyssal.CLI do
     end
   end
 
+  defp call_verify(name, version, key_material) do
+    with {:ok, channel} <- connect() do
+      request =
+        %Abyssal.V1.VerifyDatasetRequest{name: name, version: version}
+        |> apply_key_material(key_material)
+
+      result = Abyssal.V1.AbyssalManager.Stub.verify_dataset(channel, request)
+      GRPC.Stub.disconnect(channel)
+      result
+    end
+  end
+
   # ReadRangeRequest's/MountDatasetRequest's raw_key_hex/recovery_phrase/shares are a proto3
   # `oneof`, which the protobuf lib collapses into a single struct field
   # (key_material) holding a tagged tuple -- not three separate flat
@@ -380,7 +422,7 @@ defmodule Abyssal.CLI do
 
   defp usage do
     IO.puts(:stderr, """
-    usage: abyssal <publish|read-range|mount|unmount|recover-key|demo> [options]
+    usage: abyssal <publish|read-range|mount|unmount|verify|recover-key|demo> [options]
 
       publish      --name NAME --version VERSION --source SOURCE_DIR
                    [--profile hot|balanced|archive]
@@ -391,6 +433,8 @@ defmodule Abyssal.CLI do
       mount        --name NAME --version VERSION
                    [--key HEX | --phrase "words..." | --shares HEX --shares HEX ...]
       unmount      --name NAME --version VERSION
+      verify       --name NAME --version VERSION
+                   [--key HEX | --phrase "words..." | --shares HEX --shares HEX ...]
       recover-key  --phrase "words..." | --shares HEX --shares HEX ...
       demo         [--encrypt]
     """)

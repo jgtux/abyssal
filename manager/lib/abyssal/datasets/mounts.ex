@@ -38,7 +38,7 @@ defmodule Abyssal.Datasets.Mounts do
   require Logger
 
   alias Abyssal.Crypto.AesGcm
-  alias Abyssal.Datasets.{Manifest, ReleaseStore}
+  alias Abyssal.Datasets.{Manifest, ReleaseStore, Verifier}
   alias Abyssal.Dwarfs
 
   @fingerprint_context "abyssal-mount-check"
@@ -103,7 +103,53 @@ defmodule Abyssal.Datasets.Mounts do
   # blocks (or crashes) the rest of the supervision tree from starting.
   @impl true
   def handle_continue(:auto_mount, state) do
-    {:noreply, Enum.reduce(plaintext_manifests(), state, &auto_mount/2)}
+    # The boot scan reads every plaintext archive end to end to verify it, and
+    # a call queues behind handle_continue -- doing it here would leave the
+    # manager unresponsive for as long as the whole store takes to hash. The
+    # scan runs in its own process and hands each verified manifest back as a
+    # cast; only the (cheap) mount itself happens in this process.
+    Task.start(fn -> auto_mount_scan() end)
+    {:noreply, state}
+  end
+
+  defp auto_mount_scan do
+    for manifest <- plaintext_manifests() do
+      archive = ReleaseStore.archive_path(manifest.name, manifest.version)
+
+      case verify_archive(manifest, archive, []) do
+        :ok ->
+          GenServer.cast(__MODULE__, {:auto_mount, manifest})
+
+        {:error, reason} ->
+          Logger.warning(
+            "auto-mount of #{manifest.name}@#{manifest.version} skipped: #{inspect(reason)}"
+          )
+      end
+    end
+  end
+
+  # The scan above already verified this manifest, so the mount itself runs
+  # with verify: false. A dataset a client mounted while the scan was working
+  # through the queue is left alone -- the mount is already there.
+  @impl true
+  def handle_cast({:auto_mount, manifest}, state) do
+    id = {manifest.name, manifest.version}
+
+    if Map.has_key?(state, id) do
+      {:noreply, state}
+    else
+      case do_ensure_mounted(nil, manifest, nil, verify: false) do
+        {:ok, entry} ->
+          {:noreply, Map.put(state, id, entry)}
+
+        {:error, reason} ->
+          Logger.warning(
+            "auto-mount of #{manifest.name}@#{manifest.version} failed: #{inspect(reason)}"
+          )
+
+          {:noreply, state}
+      end
+    end
   end
 
   @impl true
@@ -241,24 +287,8 @@ defmodule Abyssal.Datasets.Mounts do
   end
 
   # Streaming: a multi-GB archive must not have to fit in memory to be
-  # checked on mount.
-  defp sha256_file(path) do
-    with {:ok, fd} <- :file.open(path, [:read, :raw, :binary]) do
-      try do
-        hash_fd(fd, :crypto.hash_init(:sha256))
-      after
-        :file.close(fd)
-      end
-    end
-  end
-
-  defp hash_fd(fd, state) do
-    case :file.read(fd, 1_048_576) do
-      {:ok, chunk} -> hash_fd(fd, :crypto.hash_update(state, chunk))
-      :eof -> {:ok, :crypto.hash_final(state) |> Base.encode16(case: :lower)}
-      {:error, _} = error -> error
-    end
-  end
+  # checked on mount. Shared with the on-demand check in Verifier.
+  defp sha256_file(path), do: Verifier.sha256_file(path)
 
   defp mount(image, mountpoint) do
     with :ok <- File.mkdir_p(mountpoint) do
@@ -300,20 +330,6 @@ defmodule Abyssal.Datasets.Mounts do
       File.rmdir(mountpoint)
       if decrypted_path, do: File.rm(decrypted_path)
       :ok
-    end
-  end
-
-  defp auto_mount(manifest, state) do
-    case do_ensure_mounted(nil, manifest, nil, []) do
-      {:ok, entry} ->
-        Map.put(state, {manifest.name, manifest.version}, entry)
-
-      {:error, reason} ->
-        Logger.warning(
-          "auto-mount of #{manifest.name}@#{manifest.version} failed: #{inspect(reason)}"
-        )
-
-        state
     end
   end
 

@@ -145,7 +145,9 @@ defmodule Abyssal.Datasets.MountsTest do
     wait_until(fn -> is_pid(Process.whereis(Mounts)) and Process.whereis(Mounts) != pid end)
     # handle_continue(:auto_mount) runs right after init; a sync call
     # queues behind it.
-    :ok = :sys.get_state(Mounts) |> then(fn _ -> :ok end)
+    # The boot scan runs in its own process now and lands as a cast, so wait
+    # for the mount rather than assuming a sync call means it finished.
+    wait_until(fn -> File.exists?(Path.join(mountpoint, "hello.txt")) end)
 
     assert File.read!(Path.join(mountpoint, "hello.txt")) == "hello world"
 

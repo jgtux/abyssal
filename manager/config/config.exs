@@ -49,6 +49,9 @@ config :abyssal,
   # persistent storage -- see Abyssal.Datasets.Mounts.
   decrypt_root: System.get_env("ABYSSAL_DECRYPT_ROOT", "/dev/shm/abyssal"),
   dwarfs_bin: System.get_env("ABYSSAL_DWARFS_BIN", "dwarfs"),
+  # dwarfsck ships in the same DwarFS release as mkdwarfs/dwarfs; it is what
+  # checks the per-block checksums inside an image (--check-integrity).
+  dwarfsck_bin: System.get_env("ABYSSAL_DWARFSCK_BIN", "dwarfsck"),
   fusermount_bin: System.get_env("ABYSSAL_FUSERMOUNT_BIN", "fusermount3")
 
 # The application (and so Datasets.Mounts, whose init wipes decrypt_root

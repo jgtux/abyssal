@@ -131,6 +131,36 @@ defmodule Abyssal.V1.UnmountDatasetResponse do
     syntax: :proto3
 end
 
+defmodule Abyssal.V1.VerifyDatasetRequest do
+  @moduledoc false
+
+  use Protobuf,
+    full_name: "abyssal.v1.VerifyDatasetRequest",
+    protoc_gen_elixir_version: "0.17.0",
+    syntax: :proto3
+
+  oneof(:key_material, 0)
+
+  field(:name, 1, type: :string)
+  field(:version, 2, type: :string)
+  field(:raw_key_hex, 3, type: :string, json_name: "rawKeyHex", oneof: 0)
+  field(:recovery_phrase, 4, type: :string, json_name: "recoveryPhrase", oneof: 0)
+  field(:shares, 5, type: Abyssal.V1.KeyShares, oneof: 0)
+end
+
+defmodule Abyssal.V1.VerifyDatasetResponse do
+  @moduledoc false
+
+  use Protobuf,
+    full_name: "abyssal.v1.VerifyDatasetResponse",
+    protoc_gen_elixir_version: "0.17.0",
+    syntax: :proto3
+
+  field(:sha256_ok, 1, type: :bool, json_name: "sha256Ok")
+  field(:blocks, 2, type: :string)
+  field(:detail, 3, type: :string)
+end
+
 defmodule Abyssal.V1.AbyssalManager.Service do
   @moduledoc false
 
@@ -143,6 +173,8 @@ defmodule Abyssal.V1.AbyssalManager.Service do
   rpc(:MountDataset, Abyssal.V1.MountDatasetRequest, Abyssal.V1.MountDatasetResponse)
 
   rpc(:UnmountDataset, Abyssal.V1.UnmountDatasetRequest, Abyssal.V1.UnmountDatasetResponse)
+
+  rpc(:VerifyDataset, Abyssal.V1.VerifyDatasetRequest, Abyssal.V1.VerifyDatasetResponse)
 end
 
 defmodule Abyssal.V1.AbyssalManager.Stub do

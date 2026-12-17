@@ -3,7 +3,7 @@ defmodule Abyssal.Grpc.ManagerServer do
   require Logger
 
   alias Abyssal.Crypto.KeyMaterial
-  alias Abyssal.Datasets.{Mounts, Publisher, Reader, ReleaseStore}
+  alias Abyssal.Datasets.{Mounts, Publisher, Reader, ReleaseStore, Verifier}
 
   def publish_dataset(request, _stream) do
     case validate_name_version(request.name, request.version) do
@@ -125,6 +125,49 @@ defmodule Abyssal.Grpc.ManagerServer do
     end
   end
 
+  def verify_dataset(request, _stream) do
+    with :ok <- validate_name_version(request.name, request.version),
+         {:ok, manifest} <- ReleaseStore.load_manifest(request.name, request.version),
+         {:ok, key} <- resolve_verify_key(manifest, request) do
+      report = Verifier.verify(manifest, key)
+
+      %Abyssal.V1.VerifyDatasetResponse{
+        sha256_ok: report.sha256 == :ok,
+        blocks: blocks_field(report.blocks),
+        detail: verify_detail(report)
+      }
+    else
+      error -> raise_rpc_error("VerifyDataset", error)
+    end
+  end
+
+  defp blocks_field(:ok), do: "ok"
+  defp blocks_field(:unverified), do: "unverified"
+  defp blocks_field({:error, _}), do: "failed"
+
+  # Empty unless something failed: this is the operator's "what exactly is
+  # wrong" string, not a status.
+  defp verify_detail(report) do
+    [sha256_detail(report.sha256), blocks_detail(report.blocks)]
+    |> Enum.reject(&(&1 == nil))
+    |> Enum.join("; ")
+  end
+
+  defp sha256_detail(:ok), do: nil
+
+  defp sha256_detail({:error, {:sha256_mismatch, expected, actual}}),
+    do: "sha256 mismatch: manifest #{expected}, on disk #{actual}"
+
+  defp sha256_detail({:error, reason}), do: "sha256 check failed: #{inspect(reason)}"
+
+  defp blocks_detail(:ok), do: nil
+  defp blocks_detail(:unverified), do: nil
+
+  defp blocks_detail({:error, {:verify_failed, code, output}}),
+    do: "dwarfsck failed (#{code}): #{String.trim(output)}"
+
+  defp blocks_detail({:error, reason}), do: "block check failed: #{inspect(reason)}"
+
   # One mapping for every dataset-access RPC, so a given failure means the
   # same status everywhere. DecryptFailed is deliberately its own status
   # (permission_denied): "wrong key" is a meaningfully different operator
@@ -171,6 +214,20 @@ defmodule Abyssal.Grpc.ManagerServer do
 
         {:error, :corrupt_archive} ->
           {:data_loss, "encrypted archive header is malformed"}
+
+        # The storage CLI itself failed and the specific cases above don't
+        # apply (pool full, permission denied, a broken binary). internal is
+        # right; the message is the command and what it said, not an
+        # inspected tuple.
+        {:error, {:zfs_failed, argv, code, output}} ->
+          message = "zfs #{Enum.join(argv, " ")} failed (#{code}): #{snippet(output)}"
+          Logger.error(message)
+          {:internal, message}
+
+        {:error, {:mkdwarfs_failed, code, output}} ->
+          message = "mkdwarfs failed (#{code}): #{snippet(output)}"
+          Logger.error(message)
+          {:internal, message}
 
         # Bytes on disk no longer hash to what the manifest recorded --
         # corruption (bit rot, a truncated write) or a tampered archive.
@@ -251,6 +308,25 @@ defmodule Abyssal.Grpc.ManagerServer do
       nil -> {:error, :key_required}
       key_material -> KeyMaterial.resolve(key_material)
     end
+  end
+
+  # VerifyDataset is the one RPC where key material is optional for an
+  # encrypted dataset: without it only the digest can be checked. Material
+  # that *is* supplied goes through the same resolver as everywhere else, so
+  # a malformed key is still an invalid_argument.
+  defp resolve_verify_key(%{encrypted: false}, _request), do: {:ok, nil}
+
+  defp resolve_verify_key(%{encrypted: true}, request) do
+    case key_material_from_request(request) do
+      nil -> {:ok, nil}
+      key_material -> KeyMaterial.resolve(key_material)
+    end
+  end
+
+  # A CLI's stderr can run to hundreds of lines; the status message wants the
+  # first useful line of it.
+  defp snippet(output) do
+    output |> String.trim() |> String.slice(0, 240)
   end
 
   # ReadRangeRequest's and MountDatasetRequest's raw_key_hex/recovery_phrase/shares are a proto3

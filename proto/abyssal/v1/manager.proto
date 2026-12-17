@@ -12,6 +12,11 @@ service AbyssalManager {
   // encrypted ones, which are only ever mounted with key material.
   rpc MountDataset(MountDatasetRequest) returns (MountDatasetResponse);
   rpc UnmountDataset(UnmountDatasetRequest) returns (UnmountDatasetResponse);
+  // Checks a dataset's stored artifact against what its manifest claims:
+  // the recorded archive_sha256, and for a plaintext dataset also DwarFS's
+  // own per-block checksums (dwarfsck --check-integrity). Mount already
+  // checks the digest; this is the on-demand form, plus the block level.
+  rpc VerifyDataset(VerifyDatasetRequest) returns (VerifyDatasetResponse);
 }
 
 message PublishDatasetRequest {
@@ -106,3 +111,28 @@ message UnmountDatasetRequest {
 }
 
 message UnmountDatasetResponse {}
+
+message VerifyDatasetRequest {
+  string name = 1;
+  string version = 2;
+  // Optional, and only meaningful for an encrypted dataset. Without it the
+  // digest is still checked; the per-block check (which needs the plaintext)
+  // cannot run, so blocks comes back "unverified". With it, the AES-GCM tag
+  // over the whole archive is verified instead.
+  oneof key_material {
+    string raw_key_hex = 3;
+    string recovery_phrase = 4;
+    KeyShares shares = 5;
+  }
+}
+
+message VerifyDatasetResponse {
+  // The artifact on disk still hashes to manifest.archive_sha256.
+  bool sha256_ok = 1;
+  // "ok" | "failed" | "unverified" (blocks cannot be checked: encrypted
+  // archive and no key material, or the checker could not run).
+  string blocks = 2;
+  // Empty unless a check failed. For a failed block check this names the
+  // failing section/block as dwarfsck reported it.
+  string detail = 3;
+}

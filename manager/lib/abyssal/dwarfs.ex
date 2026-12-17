@@ -33,6 +33,22 @@ defmodule Abyssal.Dwarfs do
     run(:fusermount_bin, "fusermount3", flags ++ [mountpoint], :unmount_failed)
   end
 
+  @doc """
+  Checks `image`'s own per-block checksums with `dwarfsck --check-integrity`.
+
+  Plaintext images only: an encrypted archive is ciphertext, and the GCM tag
+  over it is a stronger check than per-block hashes of the plaintext (see
+  `Abyssal.Datasets.Verifier`).
+
+  `-q` keeps a healthy check silent; on failure dwarfsck names the section
+  that is bad (`integrity check error in section: BLOCK`) and that text is
+  what the error tuple carries.
+  """
+  @spec verify(Path.t()) :: :ok | {:error, term()}
+  def verify(image) do
+    run(:dwarfsck_bin, "dwarfsck", ["-i", image, "--check-integrity", "-q"], :verify_failed)
+  end
+
   # Same :enoent guard as Collector's zpool call (see that commit): a
   # missing binary makes System.cmd raise rather than return, which would
   # crash the calling GenServer instead of surfacing a clear error.

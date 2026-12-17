@@ -12,9 +12,15 @@ defmodule Abyssal.Grpc.ManagerServerTest do
 
   import Abyssal.Test.IsolatedRoots
 
-  alias Abyssal.Datasets.Publisher
+  alias Abyssal.Datasets.{Publisher, ReleaseStore}
   alias Abyssal.Grpc.ManagerServer
-  alias Abyssal.V1.{MountDatasetRequest, ReadRangeRequest, UnmountDatasetRequest}
+
+  alias Abyssal.V1.{
+    MountDatasetRequest,
+    ReadRangeRequest,
+    UnmountDatasetRequest,
+    VerifyDatasetRequest
+  }
 
   @moduletag :requires_mkdwarfs
   @moduletag :requires_fuse
@@ -201,5 +207,58 @@ defmodule Abyssal.Grpc.ManagerServerTest do
       end)
 
     assert error.status == GRPC.Status.invalid_argument()
+  end
+
+  defp verify_request(overrides \\ []) do
+    struct!(%VerifyDatasetRequest{name: "hello", version: "v1"}, overrides)
+  end
+
+  test "verify_dataset on a plaintext dataset reports both checks ok" do
+    assert {:ok, _manifest} = Publisher.publish("hello", "v1", @source)
+
+    response = ManagerServer.verify_dataset(verify_request(), nil)
+
+    assert response.sha256_ok
+    assert response.blocks == "ok"
+    assert response.detail == ""
+  end
+
+  test "verify_dataset on an encrypted dataset without key material checks the digest only" do
+    publish_encrypted!()
+
+    response = ManagerServer.verify_dataset(verify_request(), nil)
+
+    assert response.sha256_ok
+    assert response.blocks == "unverified"
+    assert response.detail == ""
+  end
+
+  test "verify_dataset on an encrypted dataset with the key verifies the tag" do
+    key_material = publish_encrypted!()
+
+    response =
+      ManagerServer.verify_dataset(
+        verify_request(key_material: {:raw_key_hex, key_material.raw_key_hex}),
+        nil
+      )
+
+    assert response.sha256_ok
+    assert response.blocks == "ok"
+  end
+
+  test "verify_dataset on a tampered archive reports the mismatch, not a status" do
+    assert {:ok, _manifest} = Publisher.publish("hello", "v1", @source)
+    File.write!(ReleaseStore.archive_path("hello", "v1"), "not a dwarfs image")
+
+    response = ManagerServer.verify_dataset(verify_request(), nil)
+
+    refute response.sha256_ok
+    assert response.blocks == "failed"
+    assert response.detail =~ "sha256 mismatch"
+  end
+
+  test "verify_dataset on a missing dataset is not_found" do
+    error = rpc_error(fn -> ManagerServer.verify_dataset(verify_request(version: "v9"), nil) end)
+    assert error.status == GRPC.Status.not_found()
   end
 end
