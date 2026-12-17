@@ -94,7 +94,14 @@ jobs:
           sudo apt-get install -y --no-install-recommends zfsutils-linux linux-headers-$(uname -r)
           sudo modprobe zfs || (sudo apt-get install -y zfs-dkms && sudo modprobe zfs)
           zfs version
-          sudo -E env "PATH=$PATH" mix test --include requires_zpool test/abyssal/datasets/zfs_pool_test.exs
+          # This test has to run as root, not just the pool step: it writes
+          # into the ZFS mountpoints it creates, which are root-owned.
+          # `sudo -E` is ignored by the runner's sudoers, so PATH is passed
+          # explicitly and Hex is installed into root's own MIX_HOME (root has
+          # no ~/.mix with the hex archive, which is how the first run of this
+          # step failed -- "Could not find an SCM for dependency :grpc").
+          sudo env "PATH=$PATH" mix local.hex --force
+          sudo env "PATH=$PATH" mix test --include requires_zpool test/abyssal/datasets/zfs_pool_test.exs
           # Running mix as root leaves root-owned build artifacts behind.
           sudo chown -R "$(id -u):$(id -g)" _build
 
