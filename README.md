@@ -374,6 +374,27 @@ Two attack shapes worth knowing about, both covered by tests:
 
 ---
 
+# Network Exposure
+
+The gRPC API has no transport security (plaintext HTTP/2, no TLS). Two
+defaults bound who can reach it:
+
+- it binds **127.0.0.1** unless `ABYSSAL_BIND_IP` says otherwise (e.g.
+  `ABYSSAL_BIND_IP=0.0.0.0` to expose it deliberately);
+- with `ABYSSAL_AUTH_TOKEN` set, every RPC must carry
+  `authorization: Bearer <token>` in its metadata or is rejected
+  `unauthenticated`. The CLI sends it from the same env var.
+
+What that does and doesn't buy: with no token and a non-loopback bind,
+anyone who can reach the port can publish and can read any *plaintext*
+dataset (encrypted datasets still require their key on every call). The
+token is one static shared secret sent in the clear -- it stops a local
+process, a port forward or a misconfigured firewall, and is not a
+substitute for TLS on an untrusted network. The honest deployments are:
+loopback, or a trusted network plus the token.
+
+---
+
 # Post-Quantum Cryptography
 
 > **Partly built, partly designed.** Manifest signing is real as of

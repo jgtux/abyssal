@@ -18,8 +18,28 @@ release_backend =
       raise "ABYSSAL_RELEASE_BACKEND must be \"dir\" or \"zfs\", got: #{inspect(other)}"
   end
 
+# Where the gRPC listener binds. Localhost by default: this API has no
+# transport security and (unless ABYSSAL_AUTH_TOKEN is set) no authentication,
+# so anyone who can reach the port can publish and can read any plaintext
+# dataset. Export ABYSSAL_BIND_IP=0.0.0.0 (or a LAN address) to expose it on
+# purpose.
+bind_ip =
+  case :inet.parse_address(String.to_charlist(System.get_env("ABYSSAL_BIND_IP", "127.0.0.1"))) do
+    {:ok, ip} ->
+      ip
+
+    {:error, _} ->
+      raise "ABYSSAL_BIND_IP must be an IP address, got: #{inspect(System.get_env("ABYSSAL_BIND_IP"))}"
+  end
+
 config :abyssal,
   grpc_port: 50051,
+  bind_ip: bind_ip,
+  # Shared-secret bearer token. Set, every RPC needs
+  # `authorization: Bearer <token>` or is rejected unauthenticated. Unset =
+  # no authentication (default, unchanged for loopback use). See
+  # Abyssal.Grpc.AuthInterceptor for what this does and does not buy.
+  auth_token: System.get_env("ABYSSAL_AUTH_TOKEN"),
   release_backend: release_backend,
   # Parent ZFS dataset for the :zfs backend, e.g. "tank/abyssal". Must
   # already exist and have a managed mountpoint (not "legacy"/"none"):
@@ -87,6 +107,8 @@ if config_env() == :test do
     identity_key_path: nil,
     trusted_keys_dir: nil,
     require_signature: false,
+    auth_token: nil,
+    bind_ip: {127, 0, 0, 1},
     release_root: Path.join(test_root, "releases"),
     mount_root: Path.join(test_root, "mnt"),
     decrypt_root: Path.join(test_root, "shm")

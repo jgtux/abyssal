@@ -389,7 +389,7 @@ defmodule Abyssal.CLI do
         sign: Keyword.get(opts, :sign, false)
       }
 
-      result = Abyssal.V1.AbyssalManager.Stub.publish_dataset(channel, request)
+      result = Abyssal.V1.AbyssalManager.Stub.publish_dataset(channel, request, auth_opts())
       GRPC.Stub.disconnect(channel)
       result
     end
@@ -407,7 +407,7 @@ defmodule Abyssal.CLI do
         }
         |> apply_key_material(key_material)
 
-      result = Abyssal.V1.AbyssalManager.Stub.read_range(channel, request)
+      result = Abyssal.V1.AbyssalManager.Stub.read_range(channel, request, auth_opts())
       GRPC.Stub.disconnect(channel)
       result
     end
@@ -419,7 +419,7 @@ defmodule Abyssal.CLI do
         %Abyssal.V1.MountDatasetRequest{name: name, version: version}
         |> apply_key_material(key_material)
 
-      result = Abyssal.V1.AbyssalManager.Stub.mount_dataset(channel, request)
+      result = Abyssal.V1.AbyssalManager.Stub.mount_dataset(channel, request, auth_opts())
       GRPC.Stub.disconnect(channel)
       result
     end
@@ -428,7 +428,7 @@ defmodule Abyssal.CLI do
   defp call_unmount(name, version) do
     with {:ok, channel} <- connect() do
       request = %Abyssal.V1.UnmountDatasetRequest{name: name, version: version}
-      result = Abyssal.V1.AbyssalManager.Stub.unmount_dataset(channel, request)
+      result = Abyssal.V1.AbyssalManager.Stub.unmount_dataset(channel, request, auth_opts())
       GRPC.Stub.disconnect(channel)
       result
     end
@@ -440,7 +440,7 @@ defmodule Abyssal.CLI do
         %Abyssal.V1.VerifyDatasetRequest{name: name, version: version}
         |> apply_key_material(key_material)
 
-      result = Abyssal.V1.AbyssalManager.Stub.verify_dataset(channel, request)
+      result = Abyssal.V1.AbyssalManager.Stub.verify_dataset(channel, request, auth_opts())
       GRPC.Stub.disconnect(channel)
       result
     end
@@ -460,6 +460,19 @@ defmodule Abyssal.CLI do
 
   defp apply_key_material(request, {:shares, shares}),
     do: %{request | key_material: {:shares, %Abyssal.V1.KeyShares{share: shares}}}
+
+  # Carries the shared-secret bearer token when one is configured, the same
+  # ABYSSAL_AUTH_TOKEN the manager checks (Abyssal.Grpc.AuthInterceptor).
+  # Empty when unset: the manager then requires no token either.
+  defp auth_opts do
+    case System.get_env("ABYSSAL_AUTH_TOKEN") do
+      token when is_binary(token) and token != "" ->
+        [metadata: %{"authorization" => "Bearer #{token}"}]
+
+      _ ->
+        []
+    end
+  end
 
   defp connect do
     addr = System.get_env("ABYSSAL_MANAGER_ADDR", "127.0.0.1:50051")
