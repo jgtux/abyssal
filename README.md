@@ -379,6 +379,23 @@ Existing artifacts remain immutable, but new releases can be generated with stro
 
 ---
 
+# Benchmarking
+
+`manager/bench/publish_read.exs` measures what the profiles cost and buy:
+publish time, archive size, cold mount time, sequential/random/small-file
+read latency, through the real mkdwarfs + FUSE + pread path.
+
+```sh
+cd manager
+mix run --no-start bench/publish_read.exs --size-mb 128 --mix text
+```
+
+`--mix` picks the dataset shape: `mixed` (default, 30% incompressible),
+`text` (what the profiles are for), `random` (the floor no compression
+level can beat). `--no-start` keeps it off a running manager's roots and
+port; everything happens in a throwaway directory that is removed at the
+end.
+
 # Access Modes
 
 Abyssal supports two ways of accessing datasets.
