@@ -52,7 +52,9 @@ defmodule Abyssal.Bench do
     total = size_mb * 1024 * 1024
     IO.puts("generating #{size_mb} MiB (#{mix} mix) in #{src} ...")
     {generate_us, entries} = :timer.tc(fn -> generate(src, total, mix) end)
-    IO.puts("generated #{entries} entries in #{seconds(generate_us)}s\n")
+    IO.puts("generated #{entries} entries in #{seconds(generate_us)}s")
+    report_uniqueness(src)
+    IO.puts("")
 
     source_bytes = total
     rows = Enum.map([:hot, :balanced, :archive], &bench_profile(&1, src, source_bytes, reads))
@@ -115,7 +117,13 @@ defmodule Abyssal.Bench do
     random_bytes = total - big_bytes - text_bytes
 
     case big_kind do
-      :text -> write_text(Path.join(src, @big_entry), big_bytes, 1)
+      # Each file gets its own disjoint seed space. The first version of this
+      # generator only offset each file's start seed by 1, which made every
+      # text file a shifted copy of its predecessor; mkdwarfs deduplicated 30
+      # files down to roughly one and the reported ratio was ~3x what the
+      # data supports (19-25x instead of ~7x). report_uniqueness/1 is the
+      # guard against that class of mistake.
+      :text -> write_text(Path.join(src, @big_entry), big_bytes, 1_000_000)
       :random -> write_random(Path.join(src, @big_entry), big_bytes)
     end
 
@@ -126,7 +134,7 @@ defmodule Abyssal.Bench do
       write_text(
         Path.join(src, "#{@text_dir}/file_#{pad(i)}.txt"),
         div(text_bytes, text_files),
-        1000 + i
+        10_000 * i
       )
     end)
 
@@ -139,6 +147,41 @@ defmodule Abyssal.Bench do
 
     1 + text_files + random_files
   end
+
+  # A benchmark corpus that DwarFS deduplicates is measuring dedup, not
+  # compression. Hash every 64 KiB slice of every generated file and report
+  # how much of the corpus is actually distinct -- 100% is what a synthetic
+  # corpus must show, or the ratio numbers below are fiction.
+  @slice_size 65_536
+
+  defp report_uniqueness(src) do
+    hashes =
+      for path <- Path.wildcard(Path.join(src, "**/*")),
+          File.regular?(path),
+          slice <- slices(File.read!(path)) do
+        :crypto.hash(:sha256, slice)
+      end
+
+    unique = hashes |> Enum.uniq() |> length()
+    total = length(hashes)
+    distinct_pct = if total == 0, do: 100.0, else: 100.0 * unique / total
+
+    IO.puts(
+      "corpus: #{total} x 64 KiB slices, #{unique} distinct (#{:erlang.float_to_binary(distinct_pct, decimals: 1)}%)"
+    )
+
+    if distinct_pct < 99.0 do
+      raise "generated corpus is #{:erlang.float_to_binary(100 - distinct_pct, decimals: 1)}% duplicate slices -- " <>
+              "ratios below would measure dedup, not compression"
+    end
+  end
+
+  defp slices(binary), do: do_slices(binary, [])
+
+  defp do_slices(<<slice::binary-size(@slice_size), rest::binary>>, acc),
+    do: do_slices(rest, [slice | acc])
+
+  defp do_slices(_rest, acc), do: Enum.reverse(acc)
 
   defp write_text(path, bytes, seed) do
     File.mkdir_p!(Path.dirname(path))
