@@ -4,6 +4,8 @@ on:
   push:
     branches: [main]
   pull_request:
+  # Manual runs, e.g. to re-check a toolchain pin without pushing a change.
+  workflow_dispatch:
 
 env:
   # Pinned upstream static release, not the distro package: Ubuntu's
