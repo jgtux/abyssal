@@ -9,6 +9,15 @@ defmodule Abyssal.Datasets.Mounts do
   Plaintext datasets are mounted eagerly (at boot and right after publish)
   and lazily on first read as a fallback.
 
+  Mounting is also where a dataset's integrity gets checked: the manifest
+  records `archive_sha256` (the hash of whatever bytes sit at `archive_path`
+  -- ciphertext when the dataset is encrypted), and every mount compares it
+  against the bytes on disk before the dwarfs driver is given the file (see
+  `verify_archive/3`). On by default, `ABYSSAL_VERIFY_ON_MOUNT=false` turns
+  it off for a store whose storage layer verifies for itself (ZFS scrubs).
+  A mismatch is `{:archive_corrupted, expected, actual}` and nothing gets
+  mounted.
+
   Encrypted datasets are only mounted when key material is supplied. The
   archive is one AES-GCM blob (see `Abyssal.Crypto.AesGcm`), and the dwarfs
   driver needs a real plaintext image file, so the decrypted image is
@@ -47,12 +56,22 @@ defmodule Abyssal.Datasets.Mounts do
   Returns the mountpoint for `manifest`'s dataset, mounting it first if
   needed. `key` must be the raw 32-byte key for an encrypted dataset and
   is ignored for a plaintext one.
+
+  Options:
+    * `:verify` -- check `archive_sha256` before mounting (default:
+      `:verify_on_mount` config). `Publisher` skips it right after a
+      publish, where it hashed the same bytes seconds earlier.
   """
-  @spec ensure_mounted(Manifest.t(), binary() | nil) ::
+  @spec ensure_mounted(Manifest.t(), binary() | nil, keyword()) ::
           {:ok, Path.t()}
-          | {:error, :key_required | :decrypt_failed | :corrupt_archive | term()}
-  def ensure_mounted(%Manifest{} = manifest, key) do
-    GenServer.call(__MODULE__, {:ensure_mounted, manifest, key}, @call_timeout)
+          | {:error,
+             :key_required
+             | :decrypt_failed
+             | :corrupt_archive
+             | {:archive_corrupted, String.t(), String.t()}
+             | term()}
+  def ensure_mounted(%Manifest{} = manifest, key, opts \\ []) do
+    GenServer.call(__MODULE__, {:ensure_mounted, manifest, key, opts}, @call_timeout)
   end
 
   @doc "Unmounts a dataset and deletes its decrypted image, if any."
@@ -88,10 +107,10 @@ defmodule Abyssal.Datasets.Mounts do
   end
 
   @impl true
-  def handle_call({:ensure_mounted, manifest, key}, _from, state) do
+  def handle_call({:ensure_mounted, manifest, key, opts}, _from, state) do
     id = {manifest.name, manifest.version}
 
-    case do_ensure_mounted(Map.get(state, id), manifest, key) do
+    case do_ensure_mounted(Map.get(state, id), manifest, key, opts) do
       {:ok, %{mountpoint: mountpoint} = entry} ->
         {:reply, {:ok, mountpoint}, Map.put(state, id, entry)}
 
@@ -131,37 +150,46 @@ defmodule Abyssal.Datasets.Mounts do
 
   ## Mounting
 
-  # Plaintext, already mounted.
-  defp do_ensure_mounted(%{key_fingerprint: nil} = entry, _manifest, _key), do: {:ok, entry}
+  # Plaintext, already mounted: nothing to re-verify -- the check ran when
+  # this mount was created, and the fd the driver holds is the same file.
+  defp do_ensure_mounted(%{key_fingerprint: nil} = entry, _manifest, _key, _opts),
+    do: {:ok, entry}
 
   # Encrypted, already mounted: the key must match the one it was mounted
   # with, or the API would serve plaintext to anyone once someone else
   # mounted it.
-  defp do_ensure_mounted(%{} = _entry, _manifest, nil), do: {:error, :key_required}
+  defp do_ensure_mounted(%{} = _entry, _manifest, nil, _opts), do: {:error, :key_required}
 
-  defp do_ensure_mounted(%{key_fingerprint: expected} = entry, _manifest, key) do
+  defp do_ensure_mounted(%{key_fingerprint: expected} = entry, _manifest, key, _opts) do
     if :crypto.hash_equals(expected, fingerprint(key)),
       do: {:ok, entry},
       else: {:error, :decrypt_failed}
   end
 
-  defp do_ensure_mounted(nil, %Manifest{encrypted: false} = manifest, _key) do
+  defp do_ensure_mounted(nil, %Manifest{encrypted: false} = manifest, _key, opts) do
     archive = ReleaseStore.archive_path(manifest.name, manifest.version)
     mountpoint = mountpoint(manifest)
 
-    with :ok <- mount(archive, mountpoint) do
+    with :ok <- verify_archive(manifest, archive, opts),
+         :ok <- mount(archive, mountpoint) do
       {:ok, %{mountpoint: mountpoint, decrypted_path: nil, key_fingerprint: nil}}
     end
   end
 
-  defp do_ensure_mounted(nil, %Manifest{encrypted: true}, nil), do: {:error, :key_required}
+  defp do_ensure_mounted(nil, %Manifest{encrypted: true}, nil, _opts), do: {:error, :key_required}
 
-  defp do_ensure_mounted(nil, %Manifest{encrypted: true} = manifest, key) do
+  defp do_ensure_mounted(nil, %Manifest{encrypted: true} = manifest, key, opts) do
     archive = ReleaseStore.archive_path(manifest.name, manifest.version)
     mountpoint = mountpoint(manifest)
     decrypted_path = decrypted_path(manifest)
 
     with {:ok, data} <- File.read(archive),
+         # Hash the bytes in hand rather than the file again: the whole
+         # archive is already loaded here, so this costs no extra I/O. The
+         # GCM tag below would also reject tampered ciphertext, but as
+         # :decrypt_failed -- indistinguishable from a wrong key. Checking
+         # the manifest hash first says what actually happened.
+         :ok <- verify_bytes(manifest, data, opts),
          {:ok, nonce, ct} <- AesGcm.unwrap(data),
          {:ok, plaintext} <- AesGcm.decrypt(key, nonce, ct),
          :ok <- write_private(decrypted_path, plaintext),
@@ -172,6 +200,63 @@ defmodule Abyssal.Datasets.Mounts do
          decrypted_path: decrypted_path,
          key_fingerprint: fingerprint(key)
        }}
+    end
+  end
+
+  ## Integrity
+
+  # The manifest's archive_sha256 is a plain digest, not a signature: it
+  # catches corruption and naive tampering with the archive, but anyone who
+  # can rewrite both the archive and the manifest can rewrite this too.
+  # Authenticity (proving who published) needs a signature and is not built
+  # yet.
+  defp verify_archive(%Manifest{} = manifest, archive, opts) do
+    if verify?(opts) do
+      with {:ok, actual} <- sha256_file(archive) do
+        compare_sha(manifest, actual)
+      end
+    else
+      :ok
+    end
+  end
+
+  defp verify_bytes(%Manifest{} = manifest, data, opts) do
+    if verify?(opts) do
+      compare_sha(manifest, :crypto.hash(:sha256, data) |> Base.encode16(case: :lower))
+    else
+      :ok
+    end
+  end
+
+  defp verify?(opts) do
+    Keyword.get(opts, :verify, Application.get_env(:abyssal, :verify_on_mount, true))
+  end
+
+  defp compare_sha(%Manifest{archive_sha256: expected}, actual) do
+    if expected == actual do
+      :ok
+    else
+      {:error, {:archive_corrupted, expected, actual}}
+    end
+  end
+
+  # Streaming: a multi-GB archive must not have to fit in memory to be
+  # checked on mount.
+  defp sha256_file(path) do
+    with {:ok, fd} <- :file.open(path, [:read, :raw, :binary]) do
+      try do
+        hash_fd(fd, :crypto.hash_init(:sha256))
+      after
+        :file.close(fd)
+      end
+    end
+  end
+
+  defp hash_fd(fd, state) do
+    case :file.read(fd, 1_048_576) do
+      {:ok, chunk} -> hash_fd(fd, :crypto.hash_update(state, chunk))
+      :eof -> {:ok, :crypto.hash_final(state) |> Base.encode16(case: :lower)}
+      {:error, _} = error -> error
     end
   end
 
@@ -219,7 +304,7 @@ defmodule Abyssal.Datasets.Mounts do
   end
 
   defp auto_mount(manifest, state) do
-    case do_ensure_mounted(nil, manifest, nil) do
+    case do_ensure_mounted(nil, manifest, nil, []) do
       {:ok, entry} ->
         Map.put(state, {manifest.name, manifest.version}, entry)
 

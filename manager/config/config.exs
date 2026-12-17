@@ -28,6 +28,18 @@ config :abyssal,
   # name/version its own directory tree underneath it.
   release_zfs_dataset: System.get_env("ABYSSAL_RELEASE_ZFS_DATASET"),
   zfs_bin: System.get_env("ABYSSAL_ZFS_BIN", "zfs"),
+  # Verify a dataset's archive_sha256 against the manifest before mounting
+  # it -- README's "Integrity over convenience". On, this reads the whole
+  # archive once per mount (per process boot, not per read: an already
+  # mounted dataset is not re-checked). Off, the field is recorded and
+  # returned at publish but nothing checks it -- only defensible when the
+  # underlying storage does its own verification (a ZFS pool with scrubs).
+  verify_on_mount: System.get_env("ABYSSAL_VERIFY_ON_MOUNT", "true") not in ["false", "0", "no"],
+  # Upper bound on a single pread in Abyssal.Datasets.Reader. A corrupt
+  # DwarFS block behind a FUSE mount does not return an error, it hangs
+  # (observed: a dd through a mount of a bit-flipped image never returned),
+  # so the read is given a deadline instead of pinning the gRPC handler.
+  read_timeout_ms: String.to_integer(System.get_env("ABYSSAL_READ_TIMEOUT_MS", "10000")),
   release_root: System.get_env("ABYSSAL_RELEASE_ROOT", "data/releases"),
   # README's Mounted mode: every dataset is mounted at
   # <mount_root>/<name>/<version> via the dwarfs FUSE driver.

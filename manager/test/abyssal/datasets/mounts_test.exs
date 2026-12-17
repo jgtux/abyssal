@@ -63,13 +63,70 @@ defmodule Abyssal.Datasets.MountsTest do
     refute File.exists?(Path.join([decrypt_root, "hello", "v1.dwarfs"]))
   end
 
-  test "a corrupt encrypted archive is :corrupt_archive" do
+  test "a tampered archive is :archive_corrupted, not a bad key" do
     assert {:ok, manifest, km} =
              Publisher.publish("hello", "v1", @source, encrypt: true, recovery: :phrase)
 
     File.write!(ReleaseStore.archive_path("hello", "v1"), "ABY1short")
     key = Base.decode16!(km.raw_key_hex, case: :lower)
-    assert {:error, :corrupt_archive} = Mounts.ensure_mounted(manifest, key)
+
+    # Before the manifest hash was checked, this came back :decrypt_failed --
+    # indistinguishable from a wrong key. The manifest says what the bytes
+    # must be, so a mismatch is reported as the corruption it is.
+    assert {:error, {:archive_corrupted, expected, actual}} = Mounts.ensure_mounted(manifest, key)
+    assert expected == manifest.archive_sha256
+    assert actual != expected
+  end
+
+  test "bytes that match the manifest but are not a valid image are still :corrupt_archive" do
+    assert {:ok, manifest, km} =
+             Publisher.publish("hello", "v1", @source, encrypt: true, recovery: :phrase)
+
+    # Rewriting the manifest alongside the payload is the tampering case an
+    # unauthenticated digest cannot catch -- the hash matches, so only what
+    # is left of the parsing (ABY1 header, GCM) rejects it. This is exactly
+    # why archive_sha256 is a corruption check, not authenticity.
+    bogus = "ABY1short"
+    File.write!(ReleaseStore.archive_path("hello", "v1"), bogus)
+
+    tampered = %{
+      manifest
+      | archive_sha256: :crypto.hash(:sha256, bogus) |> Base.encode16(case: :lower)
+    }
+
+    key = Base.decode16!(km.raw_key_hex, case: :lower)
+    assert {:error, :corrupt_archive} = Mounts.ensure_mounted(tampered, key)
+  end
+
+  test "a plaintext dataset whose archive no longer matches the manifest is not mounted" do
+    assert {:ok, manifest} = Publisher.publish("hello", "v1", @source)
+    assert :ok = Mounts.unmount("hello", "v1")
+
+    archive = ReleaseStore.archive_path("hello", "v1")
+    <<head::binary-size(8), byte, tail::binary>> = File.read!(archive)
+    File.write!(archive, <<head::binary, Bitwise.bxor(byte, 1), tail::binary>>)
+
+    assert {:error, {:archive_corrupted, expected, _actual}} =
+             Mounts.ensure_mounted(manifest, nil)
+
+    assert expected == manifest.archive_sha256
+
+    # Nothing was mounted, so the corrupt image never reached the driver.
+    refute File.exists?(Path.join([Mounts.mount_root(), "hello", "v1", "hello.txt"]))
+  end
+
+  test "verify: false is the documented bypass for a store that verifies for itself" do
+    assert {:ok, manifest} = Publisher.publish("hello", "v1", @source)
+    assert :ok = Mounts.unmount("hello", "v1")
+
+    # The archive is healthy, only the recorded hash is wrong -- safe to
+    # mount, which is what makes this a test of the option and not of the
+    # driver's tolerance for a damaged image.
+    tampered = %{manifest | archive_sha256: String.duplicate("0", 64)}
+
+    assert {:error, {:archive_corrupted, _, _}} = Mounts.ensure_mounted(tampered, nil)
+    assert {:ok, mountpoint} = Mounts.ensure_mounted(tampered, nil, verify: false)
+    assert File.read!(Path.join(mountpoint, "hello.txt")) == "hello world"
   end
 
   test "restarting cleans up a stale mount left by a crashed run and re-mounts plaintext datasets",

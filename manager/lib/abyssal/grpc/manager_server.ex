@@ -172,6 +172,20 @@ defmodule Abyssal.Grpc.ManagerServer do
         {:error, :corrupt_archive} ->
           {:data_loss, "encrypted archive header is malformed"}
 
+        # Bytes on disk no longer hash to what the manifest recorded --
+        # corruption (bit rot, a truncated write) or a tampered archive.
+        # data_loss, not internal: the stored data is what is wrong.
+        {:error, {:archive_corrupted, expected, actual}} ->
+          {:data_loss,
+           "archive does not match the manifest sha256 " <>
+             "(manifest #{String.slice(expected, 0, 16)}…, on disk #{String.slice(actual, 0, 16)}…)"}
+
+        # Reader.read_range/4 gave up on a pread that outlived
+        # :read_timeout_ms -- a stuck FUSE read, most likely a corrupt block.
+        {:error, :read_timeout} ->
+          {:deadline_exceeded,
+           "read timed out after #{Application.get_env(:abyssal, :read_timeout_ms, 10_000)} ms"}
+
         {:error, :enoent} ->
           {:not_found, "dataset or entry not found"}
 

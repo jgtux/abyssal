@@ -54,6 +54,26 @@ defmodule Abyssal.Datasets.Reader do
   end
 
   defp pread(path, offset, length, size) do
+    # Bounded on purpose. A corrupt DwarFS block behind a FUSE mount does
+    # not fail the read, it hangs it (observed: a `dd` through a mount of a
+    # bit-flipped image never returned), and an unbounded :file.pread would
+    # hold this gRPC handler open for as long as the mount stays stuck.
+    #
+    # The task is killed on timeout, but a thread blocked inside the read
+    # syscall stays blocked until the kernel gives up on it -- this bounds
+    # the caller's latency, not the server's thread count. Verifying the
+    # archive before mounting (see Abyssal.Datasets.Mounts) is what stops
+    # the hang from happening in the first place.
+    task = Task.async(fn -> do_pread(path, offset, length, size) end)
+
+    case Task.yield(task, read_timeout_ms()) || Task.shutdown(task, :brutal_kill) do
+      {:ok, result} -> result
+      nil -> {:error, :read_timeout}
+      {:exit, reason} -> {:error, {:read_failed, reason}}
+    end
+  end
+
+  defp do_pread(path, offset, length, size) do
     with {:ok, fd} <- :file.open(path, [:read, :raw, :binary]) do
       try do
         case :file.pread(fd, offset, length) do
@@ -66,4 +86,6 @@ defmodule Abyssal.Datasets.Reader do
       end
     end
   end
+
+  defp read_timeout_ms, do: Application.get_env(:abyssal, :read_timeout_ms, 10_000)
 end

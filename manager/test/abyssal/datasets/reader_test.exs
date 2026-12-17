@@ -1,5 +1,7 @@
 defmodule Abyssal.Datasets.ReaderTest do
-  use ExUnit.Case, async: true
+  # Not async: the timeout case below changes :read_timeout_ms in the app env,
+  # which is global to the VM.
+  use ExUnit.Case, async: false
 
   alias Abyssal.Datasets.Reader
 
@@ -55,5 +57,31 @@ defmodule Abyssal.Datasets.ReaderTest do
   test "a missing entry is :enoent and a directory is :eisdir", %{root: root} do
     assert {:error, :enoent} = Reader.read_range(root, "nope.txt", 0, 1)
     assert {:error, :eisdir} = Reader.read_range(root, "sub", 0, 1)
+  end
+
+  # A corrupt DwarFS block makes a FUSE read hang instead of failing, so a
+  # pread that outlives the deadline has to come back as an error rather
+  # than pinning the caller forever. 32 MiB is well past a 1 ms deadline on
+  # any machine, so the timeout path is what runs here -- the point is that
+  # the deadline is enforced at all, not how fast the disk is.
+  test "a pread that outlives the configured deadline returns :read_timeout", %{root: root} do
+    File.write!(Path.join(root, "big.bin"), :binary.copy(<<0>>, 32 * 1024 * 1024))
+
+    previous = Application.fetch_env(:abyssal, :read_timeout_ms)
+    Application.put_env(:abyssal, :read_timeout_ms, 1)
+
+    on_exit(fn ->
+      case previous do
+        {:ok, value} -> Application.put_env(:abyssal, :read_timeout_ms, value)
+        :error -> Application.delete_env(:abyssal, :read_timeout_ms)
+      end
+    end)
+
+    assert {:error, :read_timeout} =
+             Reader.read_range(root, "big.bin", 0, 32 * 1024 * 1024)
+  end
+
+  test "a normal read is unaffected by the deadline", %{root: root} do
+    assert {:ok, "hello world", true} = Reader.read_range(root, "hello.txt", 0, 11)
   end
 end

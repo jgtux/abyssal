@@ -173,7 +173,10 @@ defmodule Abyssal.Datasets.Publisher do
   # are never mounted here: that needs key material on purpose (see
   # Abyssal.Datasets.Mounts).
   defp mount_after_publish(manifest) do
-    case Mounts.ensure_mounted(manifest, nil) do
+    # verify: false -- build_manifest/6 hashed this exact file moments ago
+    # (archive_sha256 *is* that hash), so re-reading a multi-GB archive here
+    # would only re-verify what this same process just wrote.
+    case Mounts.ensure_mounted(manifest, nil, verify: false) do
       {:ok, _mountpoint} ->
         :ok
 
