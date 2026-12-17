@@ -409,6 +409,16 @@ level can beat). `--no-start` keeps it off a running manager's roots and
 port; everything happens in a throwaway directory that is removed at the
 end.
 
+Two things to read the numbers with. The corpus is synthetic and its ratios
+are *not* a prediction for your data: the text mix is a 25-word vocabulary
+with a ~11x entropy ceiling and measures 5.8x/7.6x/7.7x for hot/balanced/
+archive, where a real 342 MiB directory (an emacs tree: elisp, byte-code,
+images) measures 2.1x/2.2x/2.3x. And it must be dedup-free or it measures
+dedup instead of compression — the harness hashes every 64 KiB slice and
+refuses to report if fewer than 99% are distinct.
+
+Run it against a real directory before quoting a ratio anywhere.
+
 # Access Modes
 
 Abyssal supports two ways of accessing datasets.
