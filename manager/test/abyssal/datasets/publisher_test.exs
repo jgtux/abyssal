@@ -6,6 +6,10 @@ defmodule Abyssal.Datasets.PublisherTest do
   import Abyssal.Test.IsolatedRoots
   import Abyssal.Test.ZfsStub, only: [with_zfs_backend: 3, tmp_mountpoint: 0]
 
+  alias Abyssal.Crypto.Identity
+  alias Abyssal.Datasets.Manifest
+  alias Abyssal.Test.IdentityFixture
+
   setup :setup_isolated_roots
 
   @tag :requires_mkdwarfs
@@ -179,4 +183,52 @@ defmodule Abyssal.Datasets.PublisherTest do
 
   defp respond(["list" | _], _mountpoint), do: {"", 1}
   defp respond(_argv, _mountpoint), do: {"", 0}
+
+  @tag :requires_mkdwarfs
+  test "publish with sign: true signs the manifest with the configured identity" do
+    identity = IdentityFixture.install()
+    source = Path.join(__DIR__, "../../../../testdata/hello") |> Path.expand()
+
+    assert {:ok, manifest} = Publisher.publish("hello", "v1", source, sign: true)
+
+    assert manifest.signature_alg == "ml-dsa-65"
+    assert manifest.signer_key_id == identity.key_id
+
+    assert {:ok, signature} = Identity.decode(manifest.signature)
+    assert byte_size(signature) == 3309
+
+    # The signature covers the canonical manifest payload, so it checks out
+    # against the publisher's public key.
+    payload = Manifest.canonical_payload(manifest)
+    assert Identity.verify(payload, signature, identity.public)
+
+    # And it survives the JSON round trip: verify sees the same bytes.
+    assert {:ok, reloaded} = ReleaseStore.load_manifest("hello", "v1")
+    assert reloaded.signature == manifest.signature
+    assert reloaded.signer_key_id == identity.key_id
+    assert Identity.verify(Manifest.canonical_payload(reloaded), signature, identity.public)
+  end
+
+  @tag :requires_mkdwarfs
+  test "publish with sign: true and no identity key fails before touching the release store" do
+    IdentityFixture.put_env(:identity_key_path, nil)
+    source = Path.join(__DIR__, "../../../../testdata/hello") |> Path.expand()
+
+    assert {:error, :signing_key_not_configured} =
+             Publisher.publish("hello", "v1", source, sign: true)
+
+    # Signing is resolved before prepare_release/3, so nothing was created
+    # and a later retry after configuring a key is not blocked.
+    refute File.exists?(ReleaseStore.release_dir("hello", "v1"))
+  end
+
+  @tag :requires_mkdwarfs
+  test "an unsigned publish leaves the signature fields nil" do
+    source = Path.join(__DIR__, "../../../../testdata/hello") |> Path.expand()
+
+    assert {:ok, manifest} = Publisher.publish("hello", "v1", source)
+    assert manifest.signature == nil
+    assert manifest.signer_key_id == nil
+    assert manifest.signature_alg == nil
+  end
 end

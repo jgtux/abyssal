@@ -38,6 +38,10 @@ message PublishDatasetRequest {
   // "hot" | "balanced" | "archive" -- see README.md's Compression Profiles
   // section. Empty = server default (currently "balanced").
   string compression_profile = 8;
+  // Sign the manifest with the manager's identity key (ABYSSAL_IDENTITY_KEY).
+  // Refused with failed_precondition when no identity key is configured:
+  // an unsigned publish that only looks signed is worse than a refusal.
+  bool sign = 9;
 }
 
 message PublishDatasetResponse {
@@ -57,6 +61,9 @@ message PublishDatasetResponse {
   // The profile actually used to build this archive -- never empty, even
   // if the request left compression_profile blank.
   string compression_profile = 11;
+  // sha256 of the signing public key, hex. Empty when the publish was not
+  // signed. What a verifier looks up in its trusted keys.
+  string signer_key_id = 12;
 }
 
 message ReadRangeRequest {
@@ -135,4 +142,10 @@ message VerifyDatasetResponse {
   // Empty unless a check failed. For a failed block check this names the
   // failing section/block as dwarfsck reported it.
   string detail = 3;
+  // "ok" | "unsigned" | "untrusted" | "failed". untrusted = signed by a
+  // key that is not in the manager's trusted keys; unsigned = no signature
+  // at all. Neither is a data-integrity failure, and neither is provenance.
+  string signature = 4;
+  // sha256 of the (claimed) signing key, hex; empty when unsigned.
+  string signer_key_id = 5;
 }

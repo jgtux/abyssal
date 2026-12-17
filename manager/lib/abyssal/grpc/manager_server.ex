@@ -26,7 +26,8 @@ defmodule Abyssal.Grpc.ManagerServer do
           entry_count: length(manifest.entries),
           created_at: DateTime.to_unix(manifest.created_at),
           encrypted: false,
-          compression_profile: manifest.compression_profile
+          compression_profile: manifest.compression_profile,
+          signer_key_id: manifest.signer_key_id || ""
         }
 
       {:ok, manifest, key_material} ->
@@ -41,7 +42,8 @@ defmodule Abyssal.Grpc.ManagerServer do
           shares: key_material.shares || [],
           shamir_threshold: key_material.shamir_threshold || 0,
           shamir_total: key_material.shamir_total || 0,
-          compression_profile: manifest.compression_profile
+          compression_profile: manifest.compression_profile,
+          signer_key_id: manifest.signer_key_id || ""
         }
 
       {:error, reason} ->
@@ -53,11 +55,11 @@ defmodule Abyssal.Grpc.ManagerServer do
   end
 
   defp publish_opts(%{encrypt: false} = request) do
-    [encrypt: false] ++ compression_profile_opt(request)
+    [encrypt: false, sign: request.sign] ++ compression_profile_opt(request)
   end
 
   defp publish_opts(%{encrypt: true} = request) do
-    ([encrypt: true, recovery: parse_recovery(request.recovery)] ++
+    ([encrypt: true, recovery: parse_recovery(request.recovery), sign: request.sign] ++
        compression_profile_opt(request))
     |> maybe_put(:shamir_threshold, request.shamir_threshold)
     |> maybe_put(:shamir_shares, request.shamir_shares)
@@ -134,7 +136,9 @@ defmodule Abyssal.Grpc.ManagerServer do
       %Abyssal.V1.VerifyDatasetResponse{
         sha256_ok: report.sha256 == :ok,
         blocks: blocks_field(report.blocks),
-        detail: verify_detail(report)
+        detail: verify_detail(report),
+        signature: signature_field(report.signature),
+        signer_key_id: manifest.signer_key_id || ""
       }
     else
       error -> raise_rpc_error("VerifyDataset", error)
@@ -145,13 +149,21 @@ defmodule Abyssal.Grpc.ManagerServer do
   defp blocks_field(:unverified), do: "unverified"
   defp blocks_field({:error, _}), do: "failed"
 
+  defp signature_field(:ok), do: "ok"
+  defp signature_field(:unsigned), do: "unsigned"
+  defp signature_field(:untrusted), do: "untrusted"
+  defp signature_field({:error, _}), do: "failed"
+
   # Empty unless something failed: this is the operator's "what exactly is
   # wrong" string, not a status.
   defp verify_detail(report) do
-    [sha256_detail(report.sha256), blocks_detail(report.blocks)]
+    [sha256_detail(report.sha256), blocks_detail(report.blocks), signature_detail(report)]
     |> Enum.reject(&(&1 == nil))
     |> Enum.join("; ")
   end
+
+  defp signature_detail(%{signature: {:error, reason}}), do: "signature: #{inspect(reason)}"
+  defp signature_detail(_report), do: nil
 
   defp sha256_detail(:ok), do: nil
 
@@ -273,6 +285,19 @@ defmodule Abyssal.Grpc.ManagerServer do
 
         {:error, {:zfs_unavailable, bin}} ->
           {:failed_precondition, "zfs release backend needs a working #{bin} CLI"}
+
+        # publish --sign with no ABYSSAL_IDENTITY_KEY: the server can't sign,
+        # and a publish that quietly comes out unsigned would be worse.
+        {:error, :signing_key_not_configured} ->
+          {:failed_precondition,
+           "signing needs an identity key (ABYSSAL_IDENTITY_KEY) on the manager"}
+
+        {:error, {:identity_key_missing, path}} ->
+          {:failed_precondition, "identity key file not found: #{path}"}
+
+        {:error, {:identity_key_pair_mismatch}} ->
+          {:failed_precondition,
+           "identity key does not match its .pub file (the pair must come from one keygen)"}
 
         other ->
           Logger.error("#{rpc} failed: #{inspect(other)}")

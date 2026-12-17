@@ -17,10 +17,13 @@ mounts, and ZFS monitoring (extends
 DwarFS itself is used through its stable CLIs (`mkdwarfs` to build
 archives, the `dwarfs` FUSE driver to mount them), not a native binding.
 
-Requirements: Elixir ≥ 1.17, [DwarFS](https://github.com/mhx/dwarfs)
-(`mkdwarfs`, `dwarfs`; distro package or an upstream static release, CI
-pins one), and `fuse3`. The `zfs` CLI is an additional requirement only
-for the ZFS release store described under Release Store below.
+Requirements: Elixir ≥ 1.20 on OTP ≥ 29 (manifest signing uses
+`:crypto`'s `mldsa65`, which older OTP releases don't ship),
+[DwarFS](https://github.com/mhx/dwarfs)
+(`mkdwarfs`, `dwarfs`, `dwarfsck`; distro package or an upstream static
+release, CI pins one), and `fuse3`. The `zfs` CLI is an additional
+requirement only for the ZFS release store described under Release Store
+below.
 
 ```sh
 # Terminal 1: the manager. Mounts go under ABYSSAL_MOUNT_ROOT
@@ -139,9 +142,9 @@ after hashing the same bytes itself.
 
 This is a **corruption** check, not authenticity: a digest stored next to
 the data it describes cannot prove who wrote either. A tampered archive
-plus a rewritten manifest would verify. Proving provenance needs a
-signature over the manifest — designed under Post-Quantum Cryptography,
-not built.
+plus a rewritten manifest would verify. Provenance comes from the manifest
+signature instead — see Authenticity below for how signing and trusted
+keys work.
 
 ```sh
 ./abyssal verify --name mydata --version v1 [--key <hex> | --phrase "words..." | --shares ...]
@@ -275,13 +278,79 @@ format is the fix if datasets outgrow that.
 
 ---
 
+# Authenticity
+
+A digest or a checksum can say the bytes are intact. It cannot say *who*
+published them: whoever can rewrite the archive can rewrite the manifest
+too. That is what a manifest signature is for, and it is what makes
+the difference between "this dataset is unchanged" and "this dataset is
+still the one you published".
+
+Signing is **opt-in**, one ML-DSA-65 identity per manager (NIST FIPS 204,
+via OTP's own `:crypto` -- no dependency, no external binary):
+
+```sh
+# once, on the manager host: generate an identity. Prints the key id
+# (sha256 of the public key, hex) and writes the public key next to it.
+./abyssal keygen --identity-key ~/.abyssal/id_ml-dsa-65
+
+# run the manager with that identity, and a place verifiers trust keys from
+ABYSSAL_IDENTITY_KEY=~/.abyssal/id_ml-dsa-65 \
+ABYSSAL_TRUSTED_KEYS_DIR=~/.abyssal/trusted \
+mix run --no-halt
+
+./abyssal publish --name mydata --version v1 --source ./data --sign
+```
+
+`publish --sign` with no identity configured is refused (`failed_precondition`),
+not silently downgraded to an unsigned publish.
+
+**What is signed:** the canonical JSON of *every* manifest field except the
+signature fields themselves -- `archive_sha256`, `entries`, the encryption
+fields, `compression_profile`, the ZFS fields and `signer_key_id`. Change
+any claim after signing and the signature fails even if the archive is
+untouched. (Entries keep their order: it is part of the claim.)
+
+**What trust means:** a verifier trusts a key by having its `.pub` file in
+`ABYSSAL_TRUSTED_KEYS_DIR` (default `~/.abyssal/trusted`), matched by
+content -- sha256 of the key -- whatever the file is called. Nothing inside
+a manifest can make a key trusted; copying the file in is the trust
+decision, and you should have gotten it from the publisher out of band.
+
+```sh
+./abyssal verify --name mydata --version v1 [--require-signature]
+```
+
+reports one of:
+
+| `signature:` | meaning |
+|---|---|
+| `ok (<key id>)` | the manifest verifies under a trusted key |
+| `unsigned` | no signature at all |
+| `untrusted` | signed, but by a key this verifier has not been told to trust |
+| `failed` | signed and the signature does not match the manifest |
+
+`--require-signature` turns `unsigned` into a failed verification. Without
+it, `verify` checks integrity and reports the signature status but still
+succeeds on an unsigned dataset -- most datasets are unsigned.
+
+Known limits: one identity per manager (every publish from it is signed by
+the same key); no rotation or revocation, so a leaked key can only be
+trusted or distrusted by editing the trusted keys directory; and a
+signature proves who published a manifest, not that the publisher's
+machine was uncompromised.
+
+---
+
 # Post-Quantum Cryptography
 
-> **Designed, not built.** Nothing in this section ships yet: there is no
-> `--kem-wrap`, `--hybrid-kem`, `--sign`, or `--verify` flag in the CLI,
-> and no ML-KEM or ML-DSA code in the manager. What follows is the design
-> and its migration plan; the table at the end of the section is the
-> actual status.
+> **Partly built, partly designed.** Manifest signing is real as of
+> Authenticity (above): ML-DSA-65 (`:crypto`'s `mldsa65`) over the manifest,
+> opted in per publish with `publish --sign`, checked by `verify`. What is
+> still design only below: `--kem-wrap`, `--hybrid-kem`, PQC-aware recovery
+> phrases, and the manifest fields that would carry a wrapped key. There is
+> no `--verify` command as this section describes it — verification lives
+> in `abyssal verify`, whose signature column reports the result.
 
 AES-256-GCM remains secure against quantum computers (Grover's algorithm reduces its effective security to 128 bits, still safe). The risk is **key distribution**: a quantum attacker who captures a dataset key today could decrypt the archive later. PQC hardens the key layer without touching the performant AES-GCM data path.
 

@@ -70,4 +70,62 @@ defmodule Abyssal.Datasets.ManifestTest do
     assert {:error, _} = Manifest.from_json("{\"name\": \"hello\"")
     assert {:error, _} = Manifest.from_json(~s({"name": "hello"}))
   end
+
+  describe "canonical_payload/1 (what a publisher's signature covers)" do
+    test "is stable across a JSON round trip" do
+      manifest =
+        sample(%{
+          entries: [%{path: "b.txt", size: 2}, %{path: "a.txt", size: 1}],
+          zfs_dataset: "tank/abyssal/hello/v1",
+          compression_profile: "hot"
+        })
+
+      assert {:ok, reloaded} = manifest |> Manifest.to_json() |> Manifest.from_json()
+      assert Manifest.canonical_payload(reloaded) == Manifest.canonical_payload(manifest)
+    end
+
+    test "ignores the signature fields" do
+      base = sample()
+
+      signed = %{
+        base
+        | signature_alg: "ml-dsa-65",
+          signer_key_id: String.duplicate("a", 64),
+          signature: "c2ln"
+      }
+
+      assert Manifest.canonical_payload(signed) == Manifest.canonical_payload(base)
+    end
+
+    test "changes when any other field changes" do
+      base = sample()
+      base_payload = Manifest.canonical_payload(base)
+
+      for {field, value} <- [
+            archive_sha256: String.duplicate("c", 64),
+            entries: [%{path: "other.txt", size: 1}],
+            compression_profile: "hot",
+            encrypted: true,
+            version: "v2",
+            zfs_dataset: "tank/abyssal/hello/v1"
+          ] do
+        refute Manifest.canonical_payload(Map.put(base, field, value)) == base_payload
+      end
+    end
+
+    test "preserves entries order: the list order is part of the claim" do
+      a = sample(%{entries: [%{path: "a", size: 1}, %{path: "b", size: 2}]})
+      b = sample(%{entries: [%{path: "b", size: 2}, %{path: "a", size: 1}]})
+
+      refute Manifest.canonical_payload(a) == Manifest.canonical_payload(b)
+    end
+
+    test "keys are sorted and there is no whitespace" do
+      payload = Manifest.canonical_payload(sample())
+
+      assert String.starts_with?(payload, ~s({"archive_path":))
+      refute payload =~ ~r/:\s/
+      refute payload =~ "\n"
+    end
+  end
 end

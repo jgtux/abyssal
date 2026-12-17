@@ -27,6 +27,13 @@ config :abyssal,
   # `zfs create` on a dataset with a managed mountpoint is what gives every
   # name/version its own directory tree underneath it.
   release_zfs_dataset: System.get_env("ABYSSAL_RELEASE_ZFS_DATASET"),
+  # Identity key used by `publish --sign`: path to the private key file
+  # `abyssal keygen` writes (its `.pub` sibling is read from the same
+  # path + ".pub"). Nil = signing unavailable, which is the default.
+  identity_key_path: System.get_env("ABYSSAL_IDENTITY_KEY"),
+  # Directory of <key_id>.pub files a verify trusts; nil means
+  # ~/.abyssal/trusted. See Abyssal.Crypto.TrustedKeys.
+  trusted_keys_dir: System.get_env("ABYSSAL_TRUSTED_KEYS_DIR"),
   zfs_bin: System.get_env("ABYSSAL_ZFS_BIN", "zfs"),
   # Verify a dataset's archive_sha256 against the manifest before mounting
   # it -- README's "Integrity over convenience". On, this reads the whole
@@ -68,6 +75,10 @@ if config_env() == :test do
     # silently turn the suite into one that writes real ZFS datasets.
     # The ZFS backend's own tests set this per test.
     release_backend: :dir,
+    # Same reasoning: a developer's real signing key must never end up in a
+    # test publish. Tests that need one install a throwaway identity.
+    identity_key_path: nil,
+    trusted_keys_dir: nil,
     release_root: Path.join(test_root, "releases"),
     mount_root: Path.join(test_root, "mnt"),
     decrypt_root: Path.join(test_root, "shm")

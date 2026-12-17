@@ -11,7 +11,7 @@ defmodule Abyssal.Datasets.Publisher do
   """
   require Logger
 
-  alias Abyssal.Crypto.{AesGcm, Mnemonic, Shamir}
+  alias Abyssal.Crypto.{AesGcm, Identity, Mnemonic, Shamir}
   alias Abyssal.Datasets.{CompressionPolicy, Manifest, Mounts, ReleaseStore}
 
   @default_shamir_threshold 3
@@ -52,10 +52,14 @@ defmodule Abyssal.Datasets.Publisher do
           {:ok, Manifest.t()} | {:ok, Manifest.t(), key_material()} | {:error, term()}
   def publish(name, version, source_dir, opts \\ []) do
     encrypt? = Keyword.get(opts, :encrypt, false)
+    sign? = Keyword.get(opts, :sign, false)
 
     with :ok <- ensure_source_dir(source_dir),
          :ok <- validate_encrypt_opts(encrypt?, opts),
          {:ok, compression_profile} <- resolve_compression_profile(opts),
+         # Resolved before prepare_release/3 so a publish that asked to be
+         # signed and cannot be never creates a release dataset on the way.
+         {:ok, signer} <- resolve_signer(sign?),
          {:ok, _release_dir} <- ReleaseStore.prepare_release(name, version, compression_profile) do
       archive_path = ReleaseStore.archive_path(name, version)
 
@@ -68,6 +72,7 @@ defmodule Abyssal.Datasets.Publisher do
             archive_path,
             compression_profile,
             encrypt?,
+            signer,
             opts
           )
 
@@ -92,6 +97,7 @@ defmodule Abyssal.Datasets.Publisher do
          archive_path,
          compression_profile,
          encrypt?,
+         signer,
          opts
        ) do
     try do
@@ -102,6 +108,7 @@ defmodule Abyssal.Datasets.Publisher do
         archive_path,
         compression_profile,
         encrypt?,
+        signer,
         opts
       )
     rescue
@@ -128,19 +135,41 @@ defmodule Abyssal.Datasets.Publisher do
     end
   end
 
-  defp finish_publish(name, version, source_dir, archive_path, compression_profile, false, _opts) do
-    manifest = build_manifest(name, version, source_dir, archive_path, compression_profile, %{})
+  defp finish_publish(
+         name,
+         version,
+         source_dir,
+         archive_path,
+         compression_profile,
+         false,
+         signer,
+         _opts
+       ) do
+    manifest =
+      build_manifest(name, version, source_dir, archive_path, compression_profile, %{})
+      |> maybe_sign(signer)
+
     write_manifest!(name, version, manifest)
     snapshot_published(name, version, manifest)
     mount_after_publish(manifest)
     {:ok, manifest}
   end
 
-  defp finish_publish(name, version, source_dir, archive_path, compression_profile, true, opts) do
+  defp finish_publish(
+         name,
+         version,
+         source_dir,
+         archive_path,
+         compression_profile,
+         true,
+         signer,
+         opts
+       ) do
     {crypto_fields, key_material} = encrypt_archive!(archive_path, opts)
 
     manifest =
       build_manifest(name, version, source_dir, archive_path, compression_profile, crypto_fields)
+      |> maybe_sign(signer)
 
     write_manifest!(name, version, manifest)
     snapshot_published(name, version, manifest)
@@ -236,6 +265,36 @@ defmodule Abyssal.Datasets.Publisher do
       shares: shares,
       shamir_threshold: if(shares, do: threshold),
       shamir_total: if(shares, do: total)
+    }
+  end
+
+  # `sign: true` signs the manifest with the manager's identity key
+  # (ABYSSAL_IDENTITY_KEY -- a private key file written by `abyssal keygen`).
+  # A nil signer means unsigned, which is still the default: authenticity is
+  # opt-in until an operator has actually set up an identity.
+  defp resolve_signer(false), do: {:ok, nil}
+
+  defp resolve_signer(true) do
+    case Application.get_env(:abyssal, :identity_key_path) do
+      path when is_binary(path) and path != "" -> Identity.load_private(path)
+      _ -> {:error, :signing_key_not_configured}
+    end
+  end
+
+  defp maybe_sign(manifest, nil), do: manifest
+
+  defp maybe_sign(manifest, signer) do
+    # The payload is the manifest without the signature fields -- see
+    # Manifest.canonical_payload/1. Built from the struct, so the signature
+    # covers every field the manifest actually carries, including
+    # archive_sha256 and the entries list.
+    payload = Manifest.canonical_payload(manifest)
+
+    %Manifest{
+      manifest
+      | signature_alg: Identity.algorithm_name(),
+        signer_key_id: signer.key_id,
+        signature: Identity.encode(Identity.sign(payload, signer.private))
     }
   end
 

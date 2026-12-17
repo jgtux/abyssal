@@ -37,10 +37,14 @@ jobs:
           tar -xJf "$RUNNER_TEMP/$tarball" -C "$RUNNER_TEMP"
           echo "$RUNNER_TEMP/dwarfs-${DWARFS_VERSION}-Linux-x86_64/bin" >> "$GITHUB_PATH"
 
+      # OTP 29 minimum: manifest signing uses :crypto's mldsa65, which older
+      # OTP releases do not ship (it was 27/1.17 before signing landed).
+      # Bump this pair with the local toolchain -- CI and dev must agree, or a
+      # green suite stops meaning anything.
       - uses: erlef/setup-beam@v1
         with:
-          otp-version: "27"
-          elixir-version: "1.17"
+          otp-version: "29"
+          elixir-version: "1.20"
 
       # .pb.ex files are committed, not regenerated here -- protoc-gen-
       # elixir codegen is a manual dev-time step (mix protobuf.generate),

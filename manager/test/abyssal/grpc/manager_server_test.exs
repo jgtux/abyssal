@@ -14,9 +14,11 @@ defmodule Abyssal.Grpc.ManagerServerTest do
 
   alias Abyssal.Datasets.{Publisher, ReleaseStore}
   alias Abyssal.Grpc.ManagerServer
+  alias Abyssal.Test.IdentityFixture
 
   alias Abyssal.V1.{
     MountDatasetRequest,
+    PublishDatasetRequest,
     ReadRangeRequest,
     UnmountDatasetRequest,
     VerifyDatasetRequest
@@ -260,5 +262,55 @@ defmodule Abyssal.Grpc.ManagerServerTest do
   test "verify_dataset on a missing dataset is not_found" do
     error = rpc_error(fn -> ManagerServer.verify_dataset(verify_request(version: "v9"), nil) end)
     assert error.status == GRPC.Status.not_found()
+  end
+
+  test "verify_dataset reports an unsigned dataset as unsigned, with no key id" do
+    assert {:ok, _manifest} = Publisher.publish("hello", "v1", @source)
+
+    response = ManagerServer.verify_dataset(verify_request(), nil)
+
+    assert response.signature == "unsigned"
+    assert response.signer_key_id == ""
+  end
+
+  test "verify_dataset reports a trusted signature as ok, with the signer's key id" do
+    identity = IdentityFixture.install()
+    assert {:ok, _manifest} = Publisher.publish("hello", "v1", @source, sign: true)
+
+    response = ManagerServer.verify_dataset(verify_request(), nil)
+
+    assert response.signature == "ok"
+    assert response.signer_key_id == identity.key_id
+    assert response.detail == ""
+  end
+
+  test "verify_dataset reports a signature from an untrusted key as untrusted" do
+    IdentityFixture.install(trust: false)
+    assert {:ok, _manifest} = Publisher.publish("hello", "v1", @source, sign: true)
+
+    response = ManagerServer.verify_dataset(verify_request(), nil)
+
+    assert response.signature == "untrusted"
+    assert String.length(response.signer_key_id) == 64
+  end
+
+  test "publish_dataset with sign: true and no identity key is failed_precondition" do
+    IdentityFixture.put_env(:identity_key_path, nil)
+
+    error =
+      rpc_error(fn ->
+        ManagerServer.publish_dataset(
+          %PublishDatasetRequest{
+            name: "hello",
+            version: "v1",
+            source_dir: @source,
+            sign: true
+          },
+          nil
+        )
+      end)
+
+    assert error.status == GRPC.Status.failed_precondition()
+    assert error.message =~ "identity key"
   end
 end

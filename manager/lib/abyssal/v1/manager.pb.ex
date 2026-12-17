@@ -14,6 +14,7 @@ defmodule Abyssal.V1.PublishDatasetRequest do
   field(:shamir_threshold, 6, type: :uint32, json_name: "shamirThreshold")
   field(:shamir_shares, 7, type: :uint32, json_name: "shamirShares")
   field(:compression_profile, 8, type: :string, json_name: "compressionProfile")
+  field(:sign, 9, type: :bool)
 end
 
 defmodule Abyssal.V1.PublishDatasetResponse do
@@ -35,6 +36,7 @@ defmodule Abyssal.V1.PublishDatasetResponse do
   field(:shamir_threshold, 9, type: :uint32, json_name: "shamirThreshold")
   field(:shamir_total, 10, type: :uint32, json_name: "shamirTotal")
   field(:compression_profile, 11, type: :string, json_name: "compressionProfile")
+  field(:signer_key_id, 12, type: :string, json_name: "signerKeyId")
 end
 
 defmodule Abyssal.V1.ReadRangeRequest do
@@ -159,6 +161,8 @@ defmodule Abyssal.V1.VerifyDatasetResponse do
   field(:sha256_ok, 1, type: :bool, json_name: "sha256Ok")
   field(:blocks, 2, type: :string)
   field(:detail, 3, type: :string)
+  field(:signature, 4, type: :string)
+  field(:signer_key_id, 5, type: :string, json_name: "signerKeyId")
 end
 
 defmodule Abyssal.V1.AbyssalManager.Service do

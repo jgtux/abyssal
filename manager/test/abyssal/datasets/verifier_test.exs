@@ -4,6 +4,7 @@ defmodule Abyssal.Datasets.VerifierTest do
   import Abyssal.Test.IsolatedRoots
 
   alias Abyssal.Datasets.{Publisher, ReleaseStore, Verifier}
+  alias Abyssal.Test.IdentityFixture
 
   @moduletag :requires_mkdwarfs
 
@@ -15,7 +16,7 @@ defmodule Abyssal.Datasets.VerifierTest do
     assert {:ok, manifest} = Publisher.publish("hello", "v1", @source)
 
     report = Verifier.verify(manifest)
-    assert report == %{sha256: :ok, blocks: :ok}
+    assert report == %{sha256: :ok, blocks: :ok, signature: :unsigned}
     assert Verifier.ok?(report)
   end
 
@@ -25,7 +26,7 @@ defmodule Abyssal.Datasets.VerifierTest do
     archive = ReleaseStore.archive_path("hello", "v1")
     content = File.read!(archive)
     mid = div(byte_size(content), 2)
-    <<head::binary-size(mid), byte, tail::binary>> = content
+    <<head::binary-size(^mid), byte, tail::binary>> = content
     File.write!(archive, <<head::binary, Bitwise.bxor(byte, 1), tail::binary>>)
 
     report = Verifier.verify(manifest)
@@ -47,7 +48,7 @@ defmodule Abyssal.Datasets.VerifierTest do
 
     # Not a failure: the digest matched, and the block check *cannot* run on
     # ciphertext. Verifier.ok?/1 says so out loud instead of implying a pass.
-    assert report == %{sha256: :ok, blocks: :unverified}
+    assert report == %{sha256: :ok, blocks: :unverified, signature: :unsigned}
     assert Verifier.ok?(report)
   end
 
@@ -56,7 +57,7 @@ defmodule Abyssal.Datasets.VerifierTest do
              Publisher.publish("hello", "enc", @source, encrypt: true, recovery: :phrase)
 
     key = Base.decode16!(km.raw_key_hex, case: :lower)
-    assert Verifier.verify(manifest, key) == %{sha256: :ok, blocks: :ok}
+    assert Verifier.verify(manifest, key) == %{sha256: :ok, blocks: :ok, signature: :unsigned}
   end
 
   test "an encrypted archive with the wrong key fails the block check but not the digest" do
@@ -84,9 +85,72 @@ defmodule Abyssal.Datasets.VerifierTest do
   end
 
   test "ok?/1 counts an unrun block check as not-a-failure and either error as one" do
-    assert Verifier.ok?(%{sha256: :ok, blocks: :ok})
-    assert Verifier.ok?(%{sha256: :ok, blocks: :unverified})
-    refute Verifier.ok?(%{sha256: {:error, :x}, blocks: :ok})
-    refute Verifier.ok?(%{sha256: :ok, blocks: {:error, :x}})
+    assert Verifier.ok?(%{sha256: :ok, blocks: :ok, signature: :unsigned})
+    assert Verifier.ok?(%{sha256: :ok, blocks: :unverified, signature: :ok})
+    refute Verifier.ok?(%{sha256: {:error, :x}, blocks: :ok, signature: :ok})
+    refute Verifier.ok?(%{sha256: :ok, blocks: {:error, :x}, signature: :ok})
+    refute Verifier.ok?(%{sha256: :ok, blocks: :ok, signature: :untrusted})
+    refute Verifier.ok?(%{sha256: :ok, blocks: :ok, signature: {:error, :bad_signature}})
+  end
+
+  describe "signature" do
+    test "an unsigned dataset reports :unsigned and is still ok?/1" do
+      assert {:ok, manifest} = Publisher.publish("hello", "v1", @source)
+
+      report = Verifier.verify(manifest)
+      assert report.signature == :unsigned
+      assert Verifier.ok?(report)
+    end
+
+    test "a signed manifest verified against a trusted key is :ok" do
+      IdentityFixture.install()
+      assert {:ok, manifest} = Publisher.publish("hello", "v1", @source, sign: true)
+
+      assert Verifier.verify(manifest).signature == :ok
+    end
+
+    test "a signed manifest whose claim was edited afterwards is :bad_signature" do
+      IdentityFixture.install()
+      assert {:ok, manifest} = Publisher.publish("hello", "v1", @source, sign: true)
+
+      # The archive is untouched, so the digest still matches -- only the
+      # signature sees that the manifest now claims something else.
+      tampered = Map.put(manifest, :compression_profile, "archive")
+      report = Verifier.verify(tampered)
+
+      assert report.sha256 == :ok
+      assert report.signature == {:error, :bad_signature}
+      refute Verifier.ok?(report)
+    end
+
+    test "a signed manifest from a key the verifier does not trust is :untrusted" do
+      IdentityFixture.install(trust: false)
+      assert {:ok, manifest} = Publisher.publish("hello", "v1", @source, sign: true)
+
+      report = Verifier.verify(manifest)
+
+      # Not a failed signature: it may well be valid, for a key nobody here
+      # was told to trust. Not authenticity either.
+      assert report.signature == :untrusted
+      refute Verifier.ok?(report)
+    end
+
+    test "an unknown algorithm is refused rather than assumed" do
+      IdentityFixture.install()
+      assert {:ok, manifest} = Publisher.publish("hello", "v1", @source, sign: true)
+
+      report = Verifier.verify(Map.put(manifest, :signature_alg, "rsa-2048"))
+
+      assert report.signature == {:error, {:unsupported_signature_algorithm, "rsa-2048"}}
+    end
+
+    test "a garbage signature is reported, not crashed on" do
+      IdentityFixture.install()
+      assert {:ok, manifest} = Publisher.publish("hello", "v1", @source, sign: true)
+
+      report = Verifier.verify(Map.put(manifest, :signature, "!!!not base64!!!"))
+
+      assert report.signature == {:error, :malformed_signature}
+    end
   end
 end

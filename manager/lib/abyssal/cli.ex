@@ -34,6 +34,7 @@ defmodule Abyssal.CLI do
       ["mount" | rest] -> mount(rest)
       ["unmount" | rest] -> unmount(rest)
       ["verify" | rest] -> verify(rest)
+      ["keygen" | rest] -> keygen(rest)
       ["recover-key" | rest] -> recover_key(rest)
       ["demo" | rest] -> demo(rest)
       _ -> usage()
@@ -50,7 +51,8 @@ defmodule Abyssal.CLI do
         recovery: :string,
         shamir_threshold: :integer,
         shamir_shares: :integer,
-        profile: :string
+        profile: :string,
+        sign: :boolean
       )
 
     publish_opts = [
@@ -58,7 +60,8 @@ defmodule Abyssal.CLI do
       recovery: opts[:recovery] || "",
       shamir_threshold: opts[:shamir_threshold] || 0,
       shamir_shares: opts[:shamir_shares] || 0,
-      compression_profile: opts[:profile] || ""
+      compression_profile: opts[:profile] || "",
+      sign: opts[:sign] || false
     ]
 
     case call_publish(opts[:name], opts[:version], opts[:source], publish_opts) do
@@ -69,6 +72,10 @@ defmodule Abyssal.CLI do
         )
 
         if resp.encrypted, do: print_key_material(resp)
+
+        if resp.signer_key_id != "",
+          do: IO.puts(:stderr, "signed by key #{resp.signer_key_id}")
+
         System.halt(0)
 
       {:error, reason} ->
@@ -169,24 +176,70 @@ defmodule Abyssal.CLI do
         version: :string,
         key: :string,
         phrase: :string,
-        shares: :keep
+        shares: :keep,
+        require_signature: :boolean
       )
 
     case call_verify(opts[:name], opts[:version], key_material_from_opts(opts)) do
       {:ok, resp} ->
         # "unverified" blocks (an encrypted archive with no key material)
         # is not a failure: the digest was checked and nothing was wrong.
-        ok? = resp.sha256_ok and resp.blocks in ["ok", "unverified"]
+        data_ok? = resp.sha256_ok and resp.blocks in ["ok", "unverified"]
+        # An unsigned dataset is integrity-clean but has no provenance, so
+        # --require-signature is what turns "not signed" into a failure.
+        signature_ok? =
+          resp.signature == "ok" or (resp.signature == "unsigned" and !opts[:require_signature])
+
+        ok? = data_ok? and signature_ok?
 
         IO.puts("#{opts[:name]}@#{opts[:version]}: #{if ok?, do: "OK", else: "FAILED"}")
         IO.puts("  sha256: #{if resp.sha256_ok, do: "ok", else: "MISMATCH"}")
         IO.puts("  blocks: #{resp.blocks}")
+
+        IO.puts(
+          "  signature: #{resp.signature}" <>
+            if(resp.signer_key_id != "", do: " (#{resp.signer_key_id})", else: "")
+        )
+
         if resp.detail != "", do: IO.puts("  detail: #{resp.detail}")
         System.halt(if ok?, do: 0, else: 1)
 
       {:error, reason} ->
         IO.puts(:stderr, "verify failed: #{inspect(reason)}")
         System.halt(1)
+    end
+  end
+
+  # Pure local key management, no gRPC: the identity key belongs to whoever
+  # runs the manager (ABYSSAL_IDENTITY_KEY points at the private file), and
+  # trusting a publisher is copying its .pub file into
+  # ABYSSAL_TRUSTED_KEYS_DIR on the verifying side.
+  defp keygen(args) do
+    opts = parse(args, identity_key: :string)
+
+    case opts[:identity_key] do
+      nil ->
+        IO.puts(:stderr, "keygen failed: supply --identity-key PATH")
+        System.halt(1)
+
+      path ->
+        if File.exists?(path) do
+          IO.puts(:stderr, "keygen failed: #{path} already exists (refusing to overwrite a key)")
+          System.halt(1)
+        else
+          identity = Abyssal.Crypto.Identity.generate()
+          File.mkdir_p!(Path.dirname(path))
+          File.write!(path, Abyssal.Crypto.Identity.encode(identity.private))
+          File.chmod!(path, 0o600)
+          File.write!(path <> ".pub", Abyssal.Crypto.Identity.encode(identity.public))
+
+          IO.puts("identity key written:")
+          IO.puts("  private: #{path} (0600)")
+          IO.puts("  public:  #{path}.pub")
+          IO.puts("  key id:  #{identity.key_id}")
+          IO.puts(:stderr, "\nGive the .pub file to verifiers; keep the private key to yourself.")
+          System.halt(0)
+        end
     end
   end
 
@@ -332,7 +385,8 @@ defmodule Abyssal.CLI do
         recovery: Keyword.get(opts, :recovery, ""),
         shamir_threshold: Keyword.get(opts, :shamir_threshold, 0),
         shamir_shares: Keyword.get(opts, :shamir_shares, 0),
-        compression_profile: Keyword.get(opts, :compression_profile, "")
+        compression_profile: Keyword.get(opts, :compression_profile, ""),
+        sign: Keyword.get(opts, :sign, false)
       }
 
       result = Abyssal.V1.AbyssalManager.Stub.publish_dataset(channel, request)
@@ -422,10 +476,10 @@ defmodule Abyssal.CLI do
 
   defp usage do
     IO.puts(:stderr, """
-    usage: abyssal <publish|read-range|mount|unmount|verify|recover-key|demo> [options]
+    usage: abyssal <publish|read-range|mount|unmount|verify|keygen|recover-key|demo> [options]
 
       publish      --name NAME --version VERSION --source SOURCE_DIR
-                   [--profile hot|balanced|archive]
+                   [--profile hot|balanced|archive] [--sign]
                    [--encrypt --recovery phrase|split|both]
                    [--shamir-threshold N] [--shamir-shares N]
       read-range   --name NAME --version VERSION --entry ENTRY --offset N --length N
@@ -433,8 +487,9 @@ defmodule Abyssal.CLI do
       mount        --name NAME --version VERSION
                    [--key HEX | --phrase "words..." | --shares HEX --shares HEX ...]
       unmount      --name NAME --version VERSION
-      verify       --name NAME --version VERSION
+      verify       --name NAME --version VERSION [--require-signature]
                    [--key HEX | --phrase "words..." | --shares HEX --shares HEX ...]
+      keygen       --identity-key PATH
       recover-key  --phrase "words..." | --shares HEX --shares HEX ...
       demo         [--encrypt]
     """)

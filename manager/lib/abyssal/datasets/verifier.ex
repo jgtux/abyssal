@@ -25,20 +25,25 @@ defmodule Abyssal.Datasets.Verifier do
 
   Neither check is authenticity: both are values stored next to the data
   they describe, so someone who can rewrite the archive can rewrite the
-  manifest with it (see README's Integrity section).
+  manifest with it. Authenticity is `verify_signature/1` -- a third check
+  over the manifest's ML-DSA-65 signature, which is what says *who*
+  published a dataset.
   """
 
-  alias Abyssal.Crypto.AesGcm
+  alias Abyssal.Crypto.{AesGcm, Identity, TrustedKeys}
   alias Abyssal.Datasets.{Manifest, ReleaseStore}
   alias Abyssal.Dwarfs
 
+  @type signature_status :: :ok | :unsigned | :untrusted | {:error, term()}
+
   @type report :: %{
           sha256: :ok | {:error, term()},
-          blocks: :ok | :unverified | {:error, term()}
+          blocks: :ok | :unverified | {:error, term()},
+          signature: signature_status()
         }
 
   @doc """
-  Runs both checks for `manifest`'s dataset. `key` is the raw 32-byte key,
+  Runs every check for `manifest`'s dataset. `key` is the raw 32-byte key,
   only meaningful for an encrypted dataset (nil = absent).
   """
   @spec verify(Manifest.t(), binary() | nil) :: report()
@@ -47,18 +52,68 @@ defmodule Abyssal.Datasets.Verifier do
 
     %{
       sha256: verify_sha256(manifest, archive),
-      blocks: verify_blocks(manifest, archive, key)
+      blocks: verify_blocks(manifest, archive, key),
+      signature: verify_signature(manifest)
     }
   end
 
   @doc """
-  True when nothing failed: the digest matched and the block check either
-  passed or could not run (`:unverified`). Callers that need to know whether
-  the block check actually ran should read `blocks` themselves.
+  True when nothing failed: the digest matched, the block check either
+  passed or could not run (`:unverified`), and the signature is either
+  valid or absent.
+
+  An unsigned dataset is *not* reported as a failure here -- most datasets
+  are unsigned -- but it is not authenticity either. A caller that needs
+  provenance (`abyssal verify --require-signature`) has to look at
+  `signature` itself.
   """
   @spec ok?(report()) :: boolean()
-  def ok?(%{sha256: :ok, blocks: blocks}), do: blocks in [:ok, :unverified]
+  def ok?(%{sha256: :ok, blocks: blocks, signature: signature}) do
+    blocks in [:ok, :unverified] and signature in [:ok, :unsigned]
+  end
+
   def ok?(_report), do: false
+
+  ## Signature
+
+  defp verify_signature(%Manifest{signature: nil}), do: :unsigned
+
+  defp verify_signature(%Manifest{} = manifest) do
+    %Manifest{signature_alg: alg, signer_key_id: key_id, signature: signature_b64} = manifest
+
+    with :ok <- check_algorithm(alg),
+         {:ok, signature} <- decode_signature(signature_b64),
+         {:ok, public} <- TrustedKeys.fetch(key_id) do
+      payload = Manifest.canonical_payload(manifest)
+
+      if Identity.verify(payload, signature, public) do
+        :ok
+      else
+        {:error, :bad_signature}
+      end
+    else
+      # Signed, but not by a key this verifier has been told to trust. Its
+      # own category: not a failed signature, and not authenticity either.
+      {:error, :unknown_key} -> :untrusted
+      {:error, _} = error -> error
+    end
+  end
+
+  # The algorithm is named in the manifest, so an unknown one is refused
+  # rather than assumed -- otherwise "alg" would be attacker-chosen input
+  # deciding which verification runs.
+  defp check_algorithm(alg) do
+    if alg == Identity.algorithm_name(),
+      do: :ok,
+      else: {:error, {:unsupported_signature_algorithm, alg}}
+  end
+
+  defp decode_signature(text) do
+    case Identity.decode(text) do
+      {:ok, signature} -> {:ok, signature}
+      :error -> {:error, :malformed_signature}
+    end
+  end
 
   defp verify_sha256(%Manifest{archive_sha256: expected}, archive) do
     with {:ok, actual} <- sha256_file(archive) do
