@@ -4,6 +4,14 @@
 # The weekly run is the point: new CVEs are published against dependencies
 # nobody touched, so last month's green build says nothing about today. grype
 # scans the SBOM, not the source, so this job needs no toolchain.
+#
+# Scope: syft reads manager/mix.lock, so this covers the Elixir dependencies
+# (grpc, grpc_server, gun, protobuf, jason and their transitive tree). It does
+# NOT cover the OTP/Elixir runtime (signing needs OTP >= 29 for :crypto's
+# mldsa65), the OS packages, or the pinned DwarFS binaries -- those are
+# version-pinned by DWARFS_VERSION in ci.yml and by the required OTP release,
+# not by a lockfile. Signing itself added no dependency: ML-DSA-65 comes from
+# OTP's own :crypto, so this SBOM did not change when it landed.
 
 name: sbom
 

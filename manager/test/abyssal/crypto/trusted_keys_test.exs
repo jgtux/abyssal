@@ -72,4 +72,15 @@ defmodule Abyssal.Crypto.TrustedKeysTest do
 
     assert {:error, {:invalid_key_id, _}} = TrustedKeys.fetch(String.duplicate("A", 64))
   end
+
+  test "a .pub holding the wrong number of bytes is an error, not a raised NIF error",
+       %{tmp_dir: tmp} do
+    dir = Path.join(tmp, "trusted")
+    File.mkdir_p!(dir)
+    key_id = Identity.key_id(<<>>)
+    File.write!(Path.join(dir, key_id <> ".pub"), Base.encode64(:crypto.strong_rand_bytes(100)))
+    IdentityFixture.put_env(:trusted_keys_dir, dir)
+
+    assert {:error, {:trusted_key_bad_size, _, 100}} = TrustedKeys.fetch(key_id)
+  end
 end

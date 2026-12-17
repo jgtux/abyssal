@@ -227,6 +227,14 @@ defmodule Abyssal.Grpc.ManagerServer do
         {:error, :corrupt_archive} ->
           {:data_loss, "encrypted archive header is malformed"}
 
+        # The manifest on disk belongs to a different name/version -- a
+        # replayed manifest, or a release directory that was restored under
+        # the wrong name. Nothing in it can be trusted to describe what was
+        # asked for.
+        {:error, {:manifest_mismatch, {name, version}, {found_name, found_version}}} ->
+          {:data_loss,
+           "manifest mismatch: asked for #{name}@#{version}, found #{found_name}@#{found_version}"}
+
         # The storage CLI itself failed and the specific cases above don't
         # apply (pool full, permission denied, a broken binary). internal is
         # right; the message is the command and what it said, not an
@@ -298,6 +306,9 @@ defmodule Abyssal.Grpc.ManagerServer do
         {:error, {:identity_key_pair_mismatch}} ->
           {:failed_precondition,
            "identity key does not match its .pub file (the pair must come from one keygen)"}
+
+        {:error, {:identity_key_bad_size, path, got, expected}} ->
+          {:failed_precondition, "identity key #{path} is #{got} bytes, expected #{expected}"}
 
         other ->
           Logger.error("#{rpc} failed: #{inspect(other)}")

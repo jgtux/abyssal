@@ -22,8 +22,23 @@ defmodule Abyssal.Crypto.Identity do
   @alg :mldsa65
   @algorithm_name "ml-dsa-65"
 
+  # FIPS 204 ML-DSA-65 sizes. Checked before handing anything to :crypto:
+  # NIF calls raise on a wrong-sized key ("Can't create PKEY fromdata") or
+  # signature rather than returning false, and key material is exactly the
+  # kind of input that arrives from a file or another process.
+  @public_key_bytes 1952
+  @private_key_bytes 4032
+  @signature_bytes 3309
+
   @type private_key :: binary()
   @type public_key :: binary()
+
+  @doc "Expected byte length of an ML-DSA-65 public key."
+  def public_key_bytes, do: @public_key_bytes
+  @doc "Expected byte length of an ML-DSA-65 (expanded) private key."
+  def private_key_bytes, do: @private_key_bytes
+  @doc "Expected byte length of an ML-DSA-65 signature."
+  def signature_bytes, do: @signature_bytes
 
   @doc "The algorithm name recorded in a manifest."
   @spec algorithm_name() :: String.t()
@@ -44,14 +59,31 @@ defmodule Abyssal.Crypto.Identity do
 
   @spec sign(binary(), private_key()) :: binary()
   def sign(data, private) when is_binary(data) and is_binary(private) do
+    if byte_size(private) != @private_key_bytes do
+      raise ArgumentError, "expected a #{@private_key_bytes}-byte ML-DSA-65 private key"
+    end
+
     :crypto.sign(@alg, :none, data, private)
   end
 
+  @doc """
+  Verifies `signature` over `data` with `public`.
+
+  Answers false -- never raises -- for a signature or public key of the
+  wrong size: a caller checking an untrusted manifest should get "not
+  verified", not a crash.
+  """
   @spec verify(binary(), binary(), public_key()) :: boolean()
   def verify(data, signature, public)
       when is_binary(data) and is_binary(signature) and is_binary(public) do
-    :crypto.verify(@alg, :none, data, signature, public)
+    if byte_size(signature) == @signature_bytes and byte_size(public) == @public_key_bytes do
+      :crypto.verify(@alg, :none, data, signature, public)
+    else
+      false
+    end
   end
+
+  def verify(_data, _signature, _public), do: false
 
   @doc "Base64 of a raw key or signature -- the encoding used in files and manifests."
   def encode(binary) when is_binary(binary), do: Base.encode64(binary)
@@ -73,19 +105,25 @@ defmodule Abyssal.Crypto.Identity do
           {:ok, %{private: private_key(), public: public_key(), key_id: String.t()}}
           | {:error, term()}
   def load_private(path) do
-    with {:ok, private} <- read_key(path),
-         {:ok, public} <- read_key(path <> ".pub"),
+    with {:ok, private} <- read_key(path, @private_key_bytes),
+         {:ok, public} <- read_key(path <> ".pub", @public_key_bytes),
          :ok <- check_pair(private, public) do
       {:ok, %{private: private, public: public, key_id: key_id(public)}}
     end
   end
 
-  defp read_key(path) do
+  defp read_key(path, expected_bytes) do
     case File.read(path) do
       {:ok, text} ->
         case decode(text) do
-          {:ok, key} -> {:ok, key}
-          :error -> {:error, {:not_valid_base64, path}}
+          {:ok, key} when byte_size(key) == expected_bytes ->
+            {:ok, key}
+
+          {:ok, key} ->
+            {:error, {:identity_key_bad_size, path, byte_size(key), expected_bytes}}
+
+          :error ->
+            {:error, {:not_valid_base64, path}}
         end
 
       {:error, :enoent} ->

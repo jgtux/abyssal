@@ -340,6 +340,21 @@ trusted or distrusted by editing the trusted keys directory; and a
 signature proves who published a manifest, not that the publisher's
 machine was uncompromised.
 
+Two attack shapes worth knowing about, both covered by tests:
+
+- **Stripping the signature is a downgrade.** Delete the three signature
+  fields and what is left is a valid unsigned manifest: the verifier has no
+  memory of "this dataset was supposed to be signed". Only
+  `--require-signature` (or a policy that checks the signature column)
+  separates "never signed" from "had its signature stripped". There is no
+  per-dataset expectation of which key should have signed it — the trusted
+  set is global to the verifier.
+- **A manifest cannot be replayed as another dataset.** The manifest's
+  name/version must match the release directory it was loaded from
+  (`manifest_mismatch` otherwise), and the version fields are inside the
+  signed payload — so a signature from `hello@v1` cannot be re-pointed at
+  `hello@v2` either.
+
 ---
 
 # Post-Quantum Cryptography

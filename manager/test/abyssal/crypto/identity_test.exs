@@ -72,4 +72,27 @@ defmodule Abyssal.Crypto.IdentityTest do
 
     assert {:error, {:identity_key_missing, _}} = Identity.load_private(path <> ".nope")
   end
+
+  test "verify/3 answers false for wrong-sized signatures and keys instead of raising" do
+    %{public: public, private: private} = Identity.generate()
+    signature = Identity.sign("m", private)
+
+    # :crypto raises on a wrong-sized key ("Can't create PKEY fromdata").
+    refute Identity.verify("m", <<>>, public)
+    refute Identity.verify("m", :crypto.strong_rand_bytes(10), public)
+    refute Identity.verify("m", signature, :crypto.strong_rand_bytes(100))
+    refute Identity.verify("m", :crypto.strong_rand_bytes(3309), public)
+  end
+
+  test "sign/2 refuses a wrong-sized private key loudly" do
+    assert_raise ArgumentError, ~r/4032-byte/, fn -> Identity.sign("m", <<1, 2, 3>>) end
+  end
+
+  test "load_private/1 rejects a key file of the wrong size", %{tmp_dir: tmp} do
+    path = Path.join(tmp, "id_ml-dsa-65")
+    File.write!(path, Identity.encode(:crypto.strong_rand_bytes(100)))
+    File.write!(path <> ".pub", Identity.encode(:crypto.strong_rand_bytes(1952)))
+
+    assert {:error, {:identity_key_bad_size, ^path, 100, 4032}} = Identity.load_private(path)
+  end
 end

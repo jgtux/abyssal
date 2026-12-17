@@ -390,8 +390,19 @@ defmodule Abyssal.Datasets.ReleaseStore do
   def load_manifest(name, version) do
     path = manifest_path(name, version)
 
-    with {:ok, json} <- File.read(path) do
-      Abyssal.Datasets.Manifest.from_json(json)
+    with {:ok, json} <- File.read(path),
+         {:ok, manifest} <- Abyssal.Datasets.Manifest.from_json(json) do
+      # The manifest has to be *this* release's manifest. Without this check
+      # a signed manifest copied into another version's directory is taken
+      # at its word: every path below is derived from manifest.name/version,
+      # so a replayed v1 manifest answering a v2 request would verify v1's
+      # archive and serve v1's data as v2. The signature cannot catch it --
+      # the replayed manifest is a genuinely signed one.
+      if manifest.name == name and manifest.version == version do
+        {:ok, manifest}
+      else
+        {:error, {:manifest_mismatch, {name, version}, {manifest.name, manifest.version}}}
+      end
     end
   end
 end

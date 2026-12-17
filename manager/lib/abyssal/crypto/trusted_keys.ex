@@ -73,7 +73,14 @@ defmodule Abyssal.Crypto.TrustedKeys do
   defp read_public(path) do
     with {:ok, text} <- File.read(path),
          {:ok, public} <- Identity.decode(text) do
-      {:ok, public}
+      # A .pub holding the wrong number of bytes is a corrupt or wrong file,
+      # not a key -- and :crypto raises rather than returning false on a
+      # wrong-sized one.
+      if byte_size(public) == Identity.public_key_bytes() do
+        {:ok, public}
+      else
+        {:error, {:trusted_key_bad_size, path, byte_size(public)}}
+      end
     else
       {:error, :enoent} -> :absent
       :error -> {:error, {:trusted_key_unreadable, path}}
