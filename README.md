@@ -19,7 +19,8 @@ archives, the `dwarfs` FUSE driver to mount them), not a native binding.
 
 Requirements: Elixir ≥ 1.17, [DwarFS](https://github.com/mhx/dwarfs)
 (`mkdwarfs`, `dwarfs`; distro package or an upstream static release, CI
-pins one), and `fuse3`.
+pins one), and `fuse3`. The `zfs` CLI is an additional requirement only
+for the ZFS release store described under Release Store below.
 
 ```sh
 # Terminal 1: the manager. Mounts go under ABYSSAL_MOUNT_ROOT
@@ -36,6 +37,58 @@ byte range back out through the API, and compares it against the source
 file. `demo --encrypt` runs the same check against an
 encrypted dataset, verifying the raw key, recovery phrase, and Shamir
 shares each independently decrypt correctly; see Encryption below.
+
+---
+
+# Release Store
+
+Published artifacts live under `<release root>/<name>/<version>/`. What
+that directory *is* depends on `ABYSSAL_RELEASE_BACKEND`:
+
+| Backend | `name/version` is | Needs |
+|---------|-------------------|-------|
+| `dir` (default) | a plain directory under `ABYSSAL_RELEASE_ROOT` | a writable path |
+| `zfs` | a ZFS dataset `<parent>/<name>/<version>` | a pool, `zfs` on PATH, root or `zfs allow` |
+
+The default is `dir` because it needs no pool. `zfs` is what makes the
+Immutability claim mechanical rather than a convention. One-time setup:
+
+```sh
+# the parent dataset releases live under; its mountpoint becomes the
+# release root, so every <name>/<version> path resolves inside the pool
+zfs create -o mountpoint=/srv/abyssal tank/abyssal
+
+# then point the manager at it
+ABYSSAL_RELEASE_BACKEND=zfs \
+ABYSSAL_RELEASE_ZFS_DATASET=tank/abyssal \
+mix run --no-halt
+```
+
+The parent must already exist and must have a managed mountpoint —
+`mountpoint=legacy` or `none` is refused rather than guessed at, since a
+path ZFS does not manage would put a dataset's contents outside the
+dataset.
+
+On this backend a publish does three things beyond building the archive:
+
+- `zfs create -p <parent>/<name>/<version>` — one dataset per published
+  version (the `<name>` container is created on the way)
+- `zfs set compression=<...>` from the compression profile: `lz4` for
+  Balanced, `off` for Hot and Archive — the `.dwarfs` artifact is already
+  compressed by `mkdwarfs`, so ZFS compressing it again mostly buys a
+  decompression on every read
+- `zfs snapshot <dataset>@published`, after the artifact and manifest are
+  written
+
+Publishing a name/version that already exists is refused with
+already_exists on this backend, because a ZFS dataset cannot be rewritten
+in place. The `dir` backend keeps its overwrite behavior. A publish that
+fails after the dataset was created destroys it again, so the retry is not
+blocked by a name squat.
+
+The manifest records `zfs_dataset` and `zfs_snapshot` so the dataset is
+findable from the manifest alone — the intended source for a future
+`zfs send` replication.
 
 ---
 
@@ -189,6 +242,12 @@ format is the fix if datasets outgrow that.
 ---
 
 # Post-Quantum Cryptography
+
+> **Designed, not built.** Nothing in this section ships yet: there is no
+> `--kem-wrap`, `--hybrid-kem`, `--sign`, or `--verify` flag in the CLI,
+> and no ML-KEM or ML-DSA code in the manager. What follows is the design
+> and its migration plan; the table at the end of the section is the
+> actual status.
 
 AES-256-GCM remains secure against quantum computers (Grover's algorithm reduces its effective security to 128 bits, still safe). The risk is **key distribution**: a quantum attacker who captures a dataset key today could decrypt the archive later. PQC hardens the key layer without touching the performant AES-GCM data path.
 
@@ -400,17 +459,18 @@ gRPC; see Getting Started above. Optional per-dataset encryption
 Sharing; see Encryption above. Compression profiles (Hot/Balanced/Archive)
 can be selected explicitly per publish, or left to the dynamic
 pool-capacity-based policy; see Compression Profiles and Dynamic
-Compression Behavior above.
+Compression Behavior above. The release store can be a plain directory or
+real per-version ZFS datasets with a `@published` snapshot each; see
+Release Store above.
 
-Not yet built: real ZFS pool integration (the release store is a plain
-directory for now), HTTP range reads, retention/replication.
+Not yet built: HTTP range reads, retention/replication (`zfs send`
+receive), the PQC key layer described under Post-Quantum Cryptography.
 
 Current focus areas:
 
 - DwarFS + FUSE performance testing
 - compression strategy evaluation
-- dataset artifact lifecycle design
-- integration with ZFS
+- replication and retention on top of the ZFS release store
 
 ---
 
