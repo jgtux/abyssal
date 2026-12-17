@@ -170,6 +170,26 @@ defmodule Abyssal.Datasets.ReleaseStoreTest do
       end)
     end
 
+    test "abort_release/2 reports a destroy that did not happen instead of claiming success" do
+      mountpoint = tmp_mountpoint()
+
+      with_zfs_backend(
+        @parent,
+        fn
+          ["destroy" | _] -> {"cannot destroy 'tank/abyssal/hello/v1': dataset is busy\n", 1}
+          argv -> respond(argv, mountpoint)
+        end,
+        fn ->
+          # A leaked dataset used to come back as :ok (only a log line) --
+          # which is how a mounted release survived an abort in the pool test.
+          assert {:error, {:zfs_failed, ["destroy", "-r", _], 1, output}} =
+                   ReleaseStore.abort_release("hello", "v1")
+
+          assert output =~ "dataset is busy"
+        end
+      )
+    end
+
     test "manifest_storage_fields/2 records the dataset and snapshot" do
       mountpoint = tmp_mountpoint()
 

@@ -37,6 +37,7 @@ defmodule Abyssal.Datasets.ReleaseStore do
 
   require Logger
 
+  alias Abyssal.Datasets.Mounts
   alias Abyssal.Datasets.Zfs
 
   @default_root "data/releases"
@@ -211,10 +212,24 @@ defmodule Abyssal.Datasets.ReleaseStore do
       :zfs ->
         with true <- valid_zfs_segment?(name) and valid_zfs_segment?(version),
              parent when is_binary(parent) <- zfs_parent() do
-          destroy_quietly(Enum.join([parent, name, version], "/"))
-        end
+          dataset = Enum.join([parent, name, version], "/")
 
-        :ok
+          # A release can still be mounted when it is aborted -- a plaintext
+          # publish auto-mounts and the DwarFS mount sits inside the dataset's
+          # mountpoint -- and `zfs destroy -r` refuses a busy dataset. Detach
+          # first; unmounting something that was never mounted is a no-op
+          # error we don't care about here.
+          _ = Mounts.unmount(name, version)
+          destroy_quietly(dataset)
+        end
+        |> case do
+          :ok -> :ok
+          # The with-chain falls through with whatever failed (false, nil) or
+          # with the destroy error; anything that isn't :ok is "not cleaned
+          # up", and the caller of an abort path is already handling failure.
+          {:error, _} = error -> error
+          _ -> :ok
+        end
     end
   end
 
@@ -321,10 +336,13 @@ defmodule Abyssal.Datasets.ReleaseStore do
         :ok
 
       {:error, reason} ->
-        # Best effort by design: this only ever runs on a path that is
-        # already returning an error, and the original error is the one the
-        # operator needs to see. Logged so a leaked dataset isn't silent.
+        # Still logged -- this only ever runs on a path that is already
+        # returning an error, and the original error is the one the operator
+        # needs to see -- but the failure is returned as well: a dataset that
+        # refused to go away (mounted, busy, permission) is a real leak and
+        # must not look like a clean rollback.
         Logger.warning("could not clean up ZFS dataset #{dataset}: #{inspect(reason)}")
+        {:error, reason}
     end
   end
 
