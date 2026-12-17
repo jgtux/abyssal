@@ -143,6 +143,21 @@ plus a rewritten manifest would verify. Proving provenance needs a
 signature over the manifest — designed under Post-Quantum Cryptography,
 not built.
 
+```sh
+./abyssal verify --name mydata --version v1 [--key <hex> | --phrase "words..." | --shares ...]
+```
+
+is the on-demand form, and it adds the check the digest cannot do:
+DwarFS's own per-block checksums via `dwarfsck --check-integrity`, which
+names the failing section instead of just "this file differs". An
+encrypted archive's integrity is its AES-GCM tag, which needs the key, so
+there `blocks` is reported `unverified` without key material (the digest
+still is checked) and the tag is verified when a key is supplied.
+
+At startup every plaintext dataset is verified before it is mounted; that
+scan runs in its own process, so the manager keeps answering RPCs while it
+hashes its store.
+
 Reads are time-boxed (`ABYSSAL_READ_TIMEOUT_MS`, default 10000): a corrupt
 block behind a FUSE mount makes a read hang rather than fail, and the
 deadline is what keeps that from pinning a gRPC handler.
