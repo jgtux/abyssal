@@ -334,6 +334,23 @@ reports one of:
 it, `verify` checks integrity and reports the signature status but still
 succeeds on an unsigned dataset -- most datasets are unsigned.
 
+To make that the manager's policy rather than a per-command flag, run it with
+`ABYSSAL_REQUIRE_SIGNATURE=true`: then `verify` reports an unsigned dataset as
+`signature: required`, and the manager refuses to publish one (`publish --sign`
+is required, `failed_precondition` otherwise) or to mount one (a signed
+manifest from an untrusted key is `permission_denied`, a bad signature
+`data_loss`). This is the control for the downgrade below: without it there
+is nothing that separates "never signed" from "signature stripped".
+
+Rotating the identity is a trusted-keys operation, not a code change: publish
+under the new key, give verifiers its `.pub` file *before* switching the
+manager over (`ABYSSAL_IDENTITY_KEY` is a path -- point it at the new key),
+and keep the old `.pub` in the trusted set for as long as datasets signed by
+it exist. The trusted set holds any number of keys; removing a `.pub` is the
+only revocation there is, and it makes *every* dataset that key ever signed
+`untrusted`. `abyssal keygen` and `Identity.load_private/1` warn when the
+private key file is readable by group/others -- chmod 600 it.
+
 Known limits: one identity per manager (every publish from it is signed by
 the same key); no rotation or revocation, so a leaked key can only be
 trusted or distrusted by editing the trusted keys directory; and a

@@ -272,7 +272,16 @@ defmodule Abyssal.Datasets.Publisher do
   # (ABYSSAL_IDENTITY_KEY -- a private key file written by `abyssal keygen`).
   # A nil signer means unsigned, which is still the default: authenticity is
   # opt-in until an operator has actually set up an identity.
-  defp resolve_signer(false), do: {:ok, nil}
+  defp resolve_signer(false) do
+    # Under ABYSSAL_REQUIRE_SIGNATURE an unsigned publish is refused, not
+    # quietly allowed: with the policy on, an unsigned dataset could not be
+    # mounted or read afterwards anyway.
+    if Application.get_env(:abyssal, :require_signature, false) == true do
+      {:error, :signature_required}
+    else
+      {:ok, nil}
+    end
+  end
 
   defp resolve_signer(true) do
     case Application.get_env(:abyssal, :identity_key_path) do

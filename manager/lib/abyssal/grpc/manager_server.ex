@@ -310,6 +310,18 @@ defmodule Abyssal.Grpc.ManagerServer do
         {:error, {:identity_key_bad_size, path, got, expected}} ->
           {:failed_precondition, "identity key #{path} is #{got} bytes, expected #{expected}"}
 
+        # ABYSSAL_REQUIRE_SIGNATURE policy: the manager will not publish,
+        # mount or read a dataset it cannot attribute.
+        {:error, :signature_required} ->
+          {:failed_precondition,
+           "this manager requires signed datasets (ABYSSAL_REQUIRE_SIGNATURE): publish with --sign"}
+
+        {:error, :signature_untrusted} ->
+          {:permission_denied, "dataset is signed by a key this manager does not trust"}
+
+        {:error, {:bad_signature, reason}} ->
+          {:data_loss, "manifest signature does not verify: #{inspect(reason)}"}
+
         other ->
           Logger.error("#{rpc} failed: #{inspect(other)}")
           {:internal, inspect(other)}

@@ -49,13 +49,43 @@ defmodule Abyssal.Datasets.Verifier do
   @spec verify(Manifest.t(), binary() | nil) :: report()
   def verify(%Manifest{} = manifest, key \\ nil) do
     archive = ReleaseStore.archive_path(manifest.name, manifest.version)
+    signature = signature_status(manifest)
 
     %{
       sha256: verify_sha256(manifest, archive),
       blocks: verify_blocks(manifest, archive, key),
-      signature: verify_signature(manifest)
+      # Under ABYSSAL_REQUIRE_SIGNATURE an unsigned dataset is a failure, not
+      # a neutral observation: that policy is the only thing that separates
+      # "never signed" from "signature stripped".
+      signature: apply_signature_policy(signature)
     }
   end
+
+  @doc """
+  Signature status of a manifest on its own, without touching the archive:
+  `:ok | :unsigned | :untrusted | {:error, term()}`.
+
+  Exposed because mounting uses it too -- with `ABYSSAL_REQUIRE_SIGNATURE` on,
+  Mounts refuses a dataset whose signature is not `:ok` (see
+  `Abyssal.Datasets.Mounts`), and `:signature_required` is what it gets for
+  an unsigned manifest.
+  """
+  @spec signature_status(Manifest.t()) :: signature_status()
+  def signature_status(%Manifest{} = manifest), do: verify_signature(manifest)
+
+  @doc """
+  The policy in one place: with `ABYSSAL_REQUIRE_SIGNATURE` on, `:unsigned`
+  becomes `{:error, :signature_required}`. `:untrusted` and a bad signature
+  already fail `ok?/1`; an unsigned one only does so under the policy.
+  """
+  @spec apply_signature_policy(signature_status()) :: signature_status()
+  def apply_signature_policy(:unsigned) do
+    if require_signature?(), do: {:error, :signature_required}, else: :unsigned
+  end
+
+  def apply_signature_policy(status), do: status
+
+  defp require_signature?, do: Application.get_env(:abyssal, :require_signature, false) == true
 
   @doc """
   True when nothing failed: the digest matched, the block check either

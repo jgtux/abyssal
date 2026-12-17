@@ -19,6 +19,8 @@ defmodule Abyssal.Crypto.Identity do
   of signature bytes.
   """
 
+  require Logger
+
   @alg :mldsa65
   @algorithm_name "ml-dsa-65"
 
@@ -108,7 +110,24 @@ defmodule Abyssal.Crypto.Identity do
     with {:ok, private} <- read_key(path, @private_key_bytes),
          {:ok, public} <- read_key(path <> ".pub", @public_key_bytes),
          :ok <- check_pair(private, public) do
+      warn_if_readable_by_others(path)
       {:ok, %{private: private, public: public, key_id: key_id(public)}}
+    end
+  end
+
+  # A warning, not a refusal: the key is usable either way, and refusing
+  # would only turn a permissions slip into an outage. But it is the kind of
+  # slip worth saying out loud -- the private key is the whole identity.
+  defp warn_if_readable_by_others(path) do
+    case File.stat(path) do
+      {:ok, %{mode: mode}} when Bitwise.band(mode, 0o077) != 0 ->
+        Logger.warning(
+          "identity key #{path} is accessible to group/others " <>
+            "(mode #{Integer.to_string(Bitwise.band(mode, 0o777), 8)}); chmod 600 it"
+        )
+
+      _ ->
+        :ok
     end
   end
 

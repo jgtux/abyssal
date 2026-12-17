@@ -95,4 +95,23 @@ defmodule Abyssal.Crypto.IdentityTest do
 
     assert {:error, {:identity_key_bad_size, ^path, 100, 4032}} = Identity.load_private(path)
   end
+
+  test "load_private/1 warns when the private key is readable by group/others",
+       %{tmp_dir: tmp} do
+    import ExUnit.CaptureLog
+
+    a = Identity.generate()
+    path = Path.join(tmp, "loose_key")
+    File.write!(path, Identity.encode(a.private))
+    File.write!(path <> ".pub", Identity.encode(a.public))
+    File.chmod!(path, 0o644)
+
+    log = capture_log(fn -> assert {:ok, _} = Identity.load_private(path) end)
+    assert log =~ "accessible to group/others"
+    assert log =~ "600"
+
+    File.chmod!(path, 0o600)
+    log = capture_log(fn -> assert {:ok, _} = Identity.load_private(path) end)
+    refute log =~ "accessible to group/others"
+  end
 end

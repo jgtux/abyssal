@@ -216,7 +216,8 @@ defmodule Abyssal.Datasets.Mounts do
     archive = ReleaseStore.archive_path(manifest.name, manifest.version)
     mountpoint = mountpoint(manifest)
 
-    with :ok <- verify_archive(manifest, archive, opts),
+    with :ok <- require_signature_ok(manifest),
+         :ok <- verify_archive(manifest, archive, opts),
          :ok <- mount(archive, mountpoint) do
       {:ok, %{mountpoint: mountpoint, decrypted_path: nil, key_fingerprint: nil}}
     end
@@ -229,7 +230,8 @@ defmodule Abyssal.Datasets.Mounts do
     mountpoint = mountpoint(manifest)
     decrypted_path = decrypted_path(manifest)
 
-    with {:ok, data} <- File.read(archive),
+    with :ok <- require_signature_ok(manifest),
+         {:ok, data} <- File.read(archive),
          # Hash the bytes in hand rather than the file again: the whole
          # archive is already loaded here, so this costs no extra I/O. The
          # GCM tag below would also reject tampered ciphertext, but as
@@ -250,6 +252,23 @@ defmodule Abyssal.Datasets.Mounts do
   end
 
   ## Integrity
+
+  # ABYSSAL_REQUIRE_SIGNATURE: with the policy on, a dataset whose signature
+  # is not verifiably trusted cannot be mounted at all -- the other half of
+  # publish refusing to create one unsigned. With the policy off (the
+  # default) this costs nothing and reads nothing: signing stays opt-in.
+  defp require_signature_ok(manifest) do
+    if Application.get_env(:abyssal, :require_signature, false) == true do
+      case Verifier.signature_status(manifest) do
+        :ok -> :ok
+        :unsigned -> {:error, :signature_required}
+        :untrusted -> {:error, :signature_untrusted}
+        {:error, reason} -> {:error, {:bad_signature, reason}}
+      end
+    else
+      :ok
+    end
+  end
 
   # The manifest's archive_sha256 is a plain digest, not a signature: it
   # catches corruption and naive tampering with the archive, but anyone who

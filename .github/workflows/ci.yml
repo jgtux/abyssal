@@ -76,6 +76,26 @@ jobs:
         working-directory: manager
         run: mix test --include requires_mkdwarfs --include requires_fuse
 
+      # The one suite that needs root: zfs_pool_test creates a file-backed
+      # pool and publishes through the :zfs release backend. Excluded from
+      # `mix test` everywhere else, which is how it went unrun until now.
+      #
+      # Hosted runners have no zfs module loaded; install the userspace and
+      # try to load it, falling back to building the module with dkms (needs
+      # the matching kernel headers). If neither works on a given runner
+      # image this step fails loudly rather than silently skipping -- an
+      # unrun test suite is the problem this step exists to fix.
+      - name: ZFS pool-backed tests (requires root)
+        working-directory: manager
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends zfsutils-linux linux-headers-$(uname -r)
+          sudo modprobe zfs || (sudo apt-get install -y zfs-dkms && sudo modprobe zfs)
+          zfs version
+          sudo -E env "PATH=$PATH" mix test --include requires_zpool test/abyssal/datasets/zfs_pool_test.exs
+          # Running mix as root leaves root-owned build artifacts behind.
+          sudo chown -R "$(id -u):$(id -g)" _build
+
       - name: Build the CLI escript
         working-directory: manager
         run: mix escript.build

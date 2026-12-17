@@ -47,6 +47,13 @@ config :abyssal,
   # (observed: a dd through a mount of a bit-flipped image never returned),
   # so the read is given a deadline instead of pinning the gRPC handler.
   read_timeout_ms: String.to_integer(System.get_env("ABYSSAL_READ_TIMEOUT_MS", "10000")),
+  # Signing policy: with this on, a dataset with no signature (or one from a
+  # key the manager does not trust) cannot be published, mounted, or read.
+  # Off by default -- most datasets are unsigned -- but for a store where
+  # provenance matters it is the difference between "signing exists" and
+  # "signing is enforced": without it, stripping a manifest's signature is an
+  # undetected downgrade to a valid unsigned dataset.
+  require_signature: System.get_env("ABYSSAL_REQUIRE_SIGNATURE", "false") in ["true", "1", "yes"],
   release_root: System.get_env("ABYSSAL_RELEASE_ROOT", "data/releases"),
   # README's Mounted mode: every dataset is mounted at
   # <mount_root>/<name>/<version> via the dwarfs FUSE driver.
@@ -79,6 +86,7 @@ if config_env() == :test do
     # test publish. Tests that need one install a throwaway identity.
     identity_key_path: nil,
     trusted_keys_dir: nil,
+    require_signature: false,
     release_root: Path.join(test_root, "releases"),
     mount_root: Path.join(test_root, "mnt"),
     decrypt_root: Path.join(test_root, "shm")
