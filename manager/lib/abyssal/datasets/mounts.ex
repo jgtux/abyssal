@@ -244,6 +244,16 @@ defmodule Abyssal.Datasets.Mounts do
         _ -> []
       end
     end)
+  rescue
+    # ReleaseStore.root/0 raises when the :zfs backend's parent dataset
+    # can't be resolved (pool not imported yet, dataset missing, no `zfs`
+    # binary). Auto-mounting has nothing to do in that case, and letting it
+    # raise would take the whole manager -- ZFS monitor included -- into a
+    # supervisor restart loop. Requests that actually need the release store
+    # report the same error as a failed_precondition instead.
+    error ->
+      Logger.error("cannot scan releases for auto-mount: #{Exception.message(error)}")
+      []
   end
 
   ## Cleanup

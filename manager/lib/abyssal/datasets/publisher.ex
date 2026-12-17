@@ -55,13 +55,13 @@ defmodule Abyssal.Datasets.Publisher do
 
     with :ok <- ensure_source_dir(source_dir),
          :ok <- validate_encrypt_opts(encrypt?, opts),
-         {:ok, compression_profile} <- resolve_compression_profile(opts) do
-      ReleaseStore.ensure_release_dir!(name, version)
+         {:ok, compression_profile} <- resolve_compression_profile(opts),
+         {:ok, _release_dir} <- ReleaseStore.prepare_release(name, version, compression_profile) do
       archive_path = ReleaseStore.archive_path(name, version)
 
       case run_mkdwarfs(source_dir, archive_path, compression_profile) do
         :ok ->
-          finish_publish(
+          finish_publish_safely(
             name,
             version,
             source_dir,
@@ -72,8 +72,42 @@ defmodule Abyssal.Datasets.Publisher do
           )
 
         {:error, _} = error ->
+          # Nothing publishes this name/version unless prepare_release/3
+          # left a dataset behind: :dir retries overwrite anyway, :zfs
+          # would refuse the retry as :already_published.
+          ReleaseStore.abort_release(name, version)
           error
       end
+    end
+  end
+
+  # A raise partway through publishing (full disk while encrypting,
+  # unreadable source file while hashing, ...) is re-raised unchanged --
+  # but the release dataset is rolled back first, for the same reason the
+  # mkdwarfs failure path above rolls back. Only :zfs has anything to undo.
+  defp finish_publish_safely(
+         name,
+         version,
+         source_dir,
+         archive_path,
+         compression_profile,
+         encrypt?,
+         opts
+       ) do
+    try do
+      finish_publish(
+        name,
+        version,
+        source_dir,
+        archive_path,
+        compression_profile,
+        encrypt?,
+        opts
+      )
+    rescue
+      error ->
+        ReleaseStore.abort_release(name, version)
+        reraise error, __STACKTRACE__
     end
   end
 
@@ -97,6 +131,7 @@ defmodule Abyssal.Datasets.Publisher do
   defp finish_publish(name, version, source_dir, archive_path, compression_profile, false, _opts) do
     manifest = build_manifest(name, version, source_dir, archive_path, compression_profile, %{})
     write_manifest!(name, version, manifest)
+    snapshot_published(name, version, manifest)
     mount_after_publish(manifest)
     {:ok, manifest}
   end
@@ -108,7 +143,27 @@ defmodule Abyssal.Datasets.Publisher do
       build_manifest(name, version, source_dir, archive_path, compression_profile, crypto_fields)
 
     write_manifest!(name, version, manifest)
+    snapshot_published(name, version, manifest)
     {:ok, manifest, key_material}
+  end
+
+  # README's first principle made mechanical: on :zfs this is what makes
+  # "published versions cannot be modified" true rather than a convention.
+  # A failed snapshot does not fail the publish -- the artifact and manifest
+  # are already durable, the same reasoning as mount_after_publish/1 -- but
+  # it is logged as an error, and the manifest keeps recording the snapshot
+  # that should exist (`zfs snapshot <dataset>@published` is the one-liner
+  # that finishes the job).
+  defp snapshot_published(name, version, _manifest) do
+    case ReleaseStore.snapshot_published(name, version) do
+      :ok ->
+        :ok
+
+      {:error, reason} ->
+        Logger.error(
+          "published #{name}@#{version} but snapshotting it failed: #{inspect(reason)}"
+        )
+    end
   end
 
   # README's lifecycle ends at "consumed through mount or API", so a
@@ -252,7 +307,7 @@ defmodule Abyssal.Datasets.Publisher do
         entries: entries,
         compression_profile: Atom.to_string(compression_profile)
       },
-      crypto_fields
+      Map.merge(ReleaseStore.manifest_storage_fields(name, version), crypto_fields)
     )
   end
 
@@ -263,9 +318,11 @@ defmodule Abyssal.Datasets.Publisher do
     |> Enum.reject(&File.dir?/1)
   end
 
+  # File.stream!/3 is (path, line_or_bytes, modes) -- the modes-first form
+  # this used to call is deprecated since Elixir 1.16.
   defp sha256_file(path) do
     path
-    |> File.stream!([], 2048)
+    |> File.stream!(2048, [])
     |> Enum.reduce(:crypto.hash_init(:sha256), &:crypto.hash_update(&2, &1))
     |> :crypto.hash_final()
     |> Base.encode16(case: :lower)

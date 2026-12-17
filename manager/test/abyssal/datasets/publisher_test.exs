@@ -4,6 +4,7 @@ defmodule Abyssal.Datasets.PublisherTest do
   alias Abyssal.Datasets.{Publisher, ReleaseStore}
 
   import Abyssal.Test.IsolatedRoots
+  import Abyssal.Test.ZfsStub, only: [with_zfs_backend: 3, tmp_mountpoint: 0]
 
   setup :setup_isolated_roots
 
@@ -110,4 +111,72 @@ defmodule Abyssal.Datasets.PublisherTest do
     assert {:error, {:invalid_compression_profile, "nonsense"}} =
              Publisher.publish("hello", "bad-profile", source, compression_profile: "nonsense")
   end
+
+  # The whole publish flow on the :zfs release backend, with a stub runner
+  # standing in for the zfs CLI: the dataset calls are asserted as argv, but
+  # everything on disk is real -- mkdwarfs writes into the fake parent's
+  # mountpoint, the manifest is written and read back, and the storage
+  # fields are recorded. The pool-backed equivalent is zfs_pool_test.exs.
+  @tag :requires_mkdwarfs
+  test "publish on the :zfs backend creates, sets compression, snapshots, and records both in the manifest" do
+    source = Path.join(__DIR__, "../../../../testdata/hello") |> Path.expand()
+    mountpoint = tmp_mountpoint()
+
+    with_zfs_backend("tank/abyssal", &respond(&1, mountpoint), fn ->
+      # On a real pool, `zfs create` mounts <mountpoint>/hello/v1 for us.
+      # The stub runner creates nothing, so the test makes the directory that
+      # mkdwarfs is about to write into -- the archive, manifest and hashes
+      # downstream of it are all real.
+      File.mkdir_p!(Path.join(mountpoint, "hello/v1"))
+
+      assert {:ok, manifest} =
+               Publisher.publish("hello", "v1", source, compression_profile: :archive)
+
+      assert manifest.zfs_dataset == "tank/abyssal/hello/v1"
+      assert manifest.zfs_snapshot == "published"
+      assert manifest.archive_path == Path.join(mountpoint, "hello/v1/archive.dwarfs")
+      assert File.exists?(manifest.archive_path)
+
+      assert {:ok, reloaded} = ReleaseStore.load_manifest("hello", "v1")
+      assert reloaded.zfs_dataset == "tank/abyssal/hello/v1"
+      assert reloaded.zfs_snapshot == "published"
+
+      # archive -> compression=off; see ReleaseStore.zfs_compression/1.
+      assert_receive {:zfs_call, ["set", "compression=off", "tank/abyssal/hello/v1"]}
+
+      # The snapshot has to come after the manifest is on disk, or the
+      # snapshot wouldn't contain the manifest that describes it.
+      assert_receive {:zfs_call, ["snapshot", "tank/abyssal/hello/v1@published"]}
+    end)
+  end
+
+  @tag :requires_mkdwarfs
+  test "a failed mkdwarfs on the :zfs backend destroys the dataset instead of leaving a name squat" do
+    source = Path.join(__DIR__, "../../../../testdata/hello") |> Path.expand()
+
+    # mkdwarfs is given a release directory under a mountpoint that does not
+    # exist, so it fails to write the archive -- deterministically, and as
+    # any user (a chmod-based failure would be undone by root, and CI and a
+    # dev box don't necessarily run as the same user). The dataset
+    # prepare_release/3 already created must not survive: the retry after
+    # fixing whatever broke would otherwise be refused as :already_published.
+    missing_mountpoint =
+      Path.join(System.tmp_dir!(), "abyssal_no_such_mount_#{System.unique_integer([:positive])}")
+
+    with_zfs_backend("tank/abyssal", &respond(&1, missing_mountpoint), fn ->
+      assert {:error, {:mkdwarfs_failed, _, _}} =
+               Publisher.publish("hello", "v1", source, compression_profile: :balanced)
+
+      assert_receive {:zfs_call, ["destroy", "-r", "tank/abyssal/hello/v1"]}
+    end)
+  end
+
+  # Canned answers for the fake parent's mountpoint; everything else (create,
+  # set, snapshot, destroy) succeeds, and the `list` existence probe answers
+  # "does not exist" so a publish proceeds.
+  defp respond(["get", "-H", "-o", "value", "mountpoint", "tank/abyssal"], mountpoint),
+    do: {mountpoint <> "\n", 0}
+
+  defp respond(["list" | _], _mountpoint), do: {"", 1}
+  defp respond(_argv, _mountpoint), do: {"", 0}
 end

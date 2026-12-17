@@ -45,8 +45,10 @@ defmodule Abyssal.Grpc.ManagerServer do
         }
 
       {:error, reason} ->
-        Logger.error("PublishDataset failed: #{inspect(reason)}")
-        raise GRPC.RPCError, status: :internal, message: inspect(reason)
+        # Same mapping as the dataset-access RPCs, so a given failure means
+        # the same status everywhere -- notably {:already_published, _, _}
+        # becoming already_exists rather than a generic internal.
+        raise_rpc_error("PublishDataset", {:error, reason})
     end
   end
 
@@ -178,6 +180,28 @@ defmodule Abyssal.Grpc.ManagerServer do
 
         {:error, :not_mounted} ->
           {:failed_precondition, "dataset is not mounted"}
+
+        # Only reachable on the :zfs release backend, where re-publishing a
+        # version is refused rather than overwritten (see ReleaseStore).
+        # already_exists, not invalid_argument: the request is well-formed,
+        # it just names something that is already there.
+        {:error, {:already_published, name, version}} ->
+          {:already_exists,
+           "dataset #{name}@#{version} is already published; versions are immutable"}
+
+        {:error, {:invalid_zfs_dataset_name, name, version}} ->
+          {:invalid_argument,
+           "invalid dataset name/version for ZFS storage: #{inspect(name)}/#{inspect(version)}"}
+
+        # Operator misconfiguration, not caller input: the :zfs release
+        # backend was selected without naming its parent dataset, or `zfs`
+        # can't be run at all. failed_precondition is what a caller can act
+        # on ("the server isn't set up for this yet"), not internal_error.
+        {:error, :zfs_dataset_unset} ->
+          {:failed_precondition, "zfs release backend is enabled but no parent dataset is set"}
+
+        {:error, {:zfs_unavailable, bin}} ->
+          {:failed_precondition, "zfs release backend needs a working #{bin} CLI"}
 
         other ->
           Logger.error("#{rpc} failed: #{inspect(other)}")

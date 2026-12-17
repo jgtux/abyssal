@@ -19,7 +19,9 @@ defmodule Abyssal.Datasets.Manifest do
     encrypted: false,
     cipher: nil,
     nonce: nil,
-    compression_profile: "balanced"
+    compression_profile: "balanced",
+    zfs_dataset: nil,
+    zfs_snapshot: nil
   ]
 
   @type entry :: %{path: String.t(), size: non_neg_integer()}
@@ -42,7 +44,14 @@ defmodule Abyssal.Datasets.Manifest do
           # this archive. Stored as a plain string (not an atom) so JSON
           # round-trips symmetrically through Jason's keys: :atoms decode
           # in from_json/1.
-          compression_profile: String.t()
+          compression_profile: String.t(),
+          # Set by the :zfs release backend only (nil on :dir, and on
+          # manifests written before ZFS integration): the dataset holding
+          # this version and the snapshot taken of it. Recorded so the
+          # dataset is findable from the manifest alone -- that's what a
+          # future replication would `zfs send` from.
+          zfs_dataset: String.t() | nil,
+          zfs_snapshot: String.t() | nil
         }
 
   @spec to_json(t()) :: String.t()
@@ -56,6 +65,7 @@ defmodule Abyssal.Datasets.Manifest do
   @spec from_json(String.t()) :: {:ok, t()} | {:error, term()}
   def from_json(json) do
     with {:ok, decoded} <- Jason.decode(json, keys: :atoms),
+         :ok <- validate_required(decoded),
          {:ok, created_at, _} <- DateTime.from_iso8601(decoded.created_at) do
       {:ok,
        %__MODULE__{
@@ -70,8 +80,25 @@ defmodule Abyssal.Datasets.Manifest do
          encrypted: Map.get(decoded, :encrypted, false),
          cipher: Map.get(decoded, :cipher),
          nonce: Map.get(decoded, :nonce),
-         compression_profile: Map.get(decoded, :compression_profile, "balanced")
+         compression_profile: Map.get(decoded, :compression_profile, "balanced"),
+         zfs_dataset: Map.get(decoded, :zfs_dataset),
+         zfs_snapshot: Map.get(decoded, :zfs_snapshot)
        }}
+    end
+  end
+
+  @required_keys [:name, :version, :archive_path, :archive_sha256, :created_at]
+
+  # A manifest with a missing required field used to be a KeyError on
+  # `decoded.name`, which is a raise out of a function typed {:ok, _} |
+  # {:error, _} -- and its one caller (Mounts' boot scan) walks every
+  # manifest in the release store, so one truncated or hand-edited file took
+  # the whole manager down on start. An error tuple instead, so the scan
+  # skips that release and the rest boot normally.
+  defp validate_required(decoded) do
+    case Enum.find(@required_keys, &(not is_binary(Map.get(decoded, &1)))) do
+      nil -> :ok
+      missing -> {:error, {:missing_manifest_field, missing}}
     end
   end
 end
