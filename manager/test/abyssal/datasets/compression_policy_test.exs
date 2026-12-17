@@ -3,34 +3,27 @@ defmodule Abyssal.Datasets.CompressionPolicyTest do
 
   alias Abyssal.Datasets.CompressionPolicy
 
-  test "nil stats fall back to :balanced" do
-    assert CompressionPolicy.resolve_dynamic_profile(nil) == :balanced
+  # Every one of these answered :archive under the old 70%-of-pool-capacity
+  # escalation. The escalation is gone: measured, level 9 over level 8 bought
+  # 0-3% of archive size for 2.6-3.8x the publish CPU (see the moduledoc).
+  # These cases stay as the guard against reintroducing it from capacity
+  # alone.
+  for {label, stats} <- [
+        {"nil stats", nil},
+        {"an empty pool list", %{pools: []}},
+        {"a pool well under the old threshold", %{pools: [%{capacity_percent: 40}]}},
+        {"a pool at the old threshold", %{pools: [%{capacity_percent: 70}]}},
+        {"a pool at the old archive threshold", %{pools: [%{capacity_percent: 86}]}},
+        {"a pool essentially full", %{pools: [%{capacity_percent: 99}]}},
+        {"one full pool among healthy ones",
+         %{pools: [%{capacity_percent: 12}, %{capacity_percent: 88}]}}
+      ] do
+    test "#{label} resolves to :balanced" do
+      assert CompressionPolicy.resolve_dynamic_profile(unquote(Macro.escape(stats))) == :balanced
+    end
   end
 
-  test "empty pools list falls back to :balanced" do
-    assert CompressionPolicy.resolve_dynamic_profile(%{pools: []}) == :balanced
-  end
-
-  test "single pool below threshold resolves to :balanced" do
-    stats = %{pools: [%{capacity_percent: 69}]}
-    assert CompressionPolicy.resolve_dynamic_profile(stats) == :balanced
-  end
-
-  test "single pool at threshold resolves to :archive" do
-    stats = %{pools: [%{capacity_percent: 70}]}
-    assert CompressionPolicy.resolve_dynamic_profile(stats) == :archive
-  end
-
-  test "single pool above threshold resolves to :archive" do
-    stats = %{pools: [%{capacity_percent: 91}]}
-    assert CompressionPolicy.resolve_dynamic_profile(stats) == :archive
-  end
-
-  test "multiple pools: worst case (max) wins, a low pool doesn't mask a high one" do
-    stats = %{pools: [%{capacity_percent: 12}, %{capacity_percent: 88}]}
-    assert CompressionPolicy.resolve_dynamic_profile(stats) == :archive
-
-    stats2 = %{pools: [%{capacity_percent: 40}, %{capacity_percent: 55}]}
-    assert CompressionPolicy.resolve_dynamic_profile(stats2) == :balanced
+  test "the no-argument form Publisher calls also resolves to :balanced" do
+    assert CompressionPolicy.resolve_dynamic_profile() == :balanced
   end
 end

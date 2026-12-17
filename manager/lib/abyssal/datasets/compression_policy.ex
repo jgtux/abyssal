@@ -1,45 +1,38 @@
 defmodule Abyssal.Datasets.CompressionPolicy do
   @moduledoc """
-  Implements README.md's Dynamic Compression Behavior policy: as ZFS pool
-  capacity rises, new publishes that don't explicitly request a profile
-  get a stronger one automatically. Existing artifacts are never touched.
+  Chooses the compression profile for a publish that didn't name one.
 
-  README describes two thresholds (70% -> "stronger compression", 85% ->
-  "archive profile"), but only three named profiles exist (:hot,
-  :balanced, :archive), and :hot is a read-latency optimization unrelated
-  to disk pressure -- never auto-selected here. Since :archive is already
-  the strongest option, both README thresholds collapse to the same
-  outcome; there's no fourth tier to invent. This module implements a
-  single threshold at the more conservative of the two (70%) -- a
-  deliberate reading, not an oversight.
+  Always `:balanced`.
 
-  Worst-case wins across multiple pools; unavailable stats (nil, or an
-  empty pools list -- see Collector.collect_pools/0) fall back to
-  :balanced.
+  This module used to escalate to `:archive` once any pool passed 70% of its
+  capacity (README's Dynamic Compression Behavior: <70% balanced, >70%
+  stronger, >85% archive). That escalation is gone, because measuring it
+  showed it doesn't buy what it was for:
+
+  - `mkdwarfs -l` ratio saturates while its cost explodes. On a 64 MiB text
+    corpus: `-l 4` 1.3 s / 5.8x, `-l 8` 12.9 s / 7.6x, `-l 9` 49 s / 7.8x
+    (see `bench/publish_read.exs`). Level 9 over level 8 is 3% of archive
+    size for 3.8x the publish CPU, and on a 30%-incompressible dataset it is
+    0% for 2.6x.
+  - It fired exactly when the pool was under pressure, i.e. when a
+    multi-minute publish is least welcome.
+  - And compression level is the wrong lever for capacity anyway: level 9
+    saves kilobytes where retention or another pool saves gigabytes.
+
+  Kept as a module rather than deleted because it is the one place a
+  capacity-aware policy would live -- a policy that knows the *artifact's own
+  compressibility* (source bytes vs. `archive_sha256`-described archive size,
+  both already in the manifest), which is what actually decides whether a
+  stronger level can help. Capacity alone never could.
   """
 
-  alias Abyssal.ZfsMonitor.Cache
-
-  @archive_threshold_percent 70
-
-  @type profile :: :balanced | :archive
+  @type profile :: :balanced
 
   @spec resolve_dynamic_profile() :: profile()
-  def resolve_dynamic_profile, do: resolve_dynamic_profile(Cache.get_stats())
+  def resolve_dynamic_profile, do: :balanced
 
+  # Kept so callers holding stats can keep handing them over: the answer no
+  # longer depends on them, and that is the point.
   @spec resolve_dynamic_profile(nil | %{optional(:pools) => [map()]}) :: profile()
-  def resolve_dynamic_profile(nil), do: :balanced
-
-  def resolve_dynamic_profile(%{pools: pools}) do
-    case worst_case_capacity_percent(pools) do
-      nil -> :balanced
-      pct when pct >= @archive_threshold_percent -> :archive
-      _pct -> :balanced
-    end
-  end
-
-  defp worst_case_capacity_percent([]), do: nil
-
-  defp worst_case_capacity_percent(pools),
-    do: pools |> Enum.map(& &1.capacity_percent) |> Enum.max()
+  def resolve_dynamic_profile(_stats), do: :balanced
 end

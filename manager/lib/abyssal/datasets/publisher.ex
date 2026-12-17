@@ -246,15 +246,26 @@ defmodule Abyssal.Datasets.Publisher do
 
   # -l N is mkdwarfs's single "sensible defaults bundle" flag (block size +
   # compression algorithm + window size + inode order together, see
-  # `mkdwarfs --long-help`'s compression-level table) -- deliberately not
-  # using `--compression`/category flags: -l alone gives three real,
+  # `mkdwarfs --long-help`'s level table) -- deliberately not using
+  # `--compression`/category flags: -l alone gives three real,
   # verified-distinct behaviors that line up with README's Hot/Balanced/
-  # Archive text, without depending on version-fragile category syntax.
-  # zstd:level=11 -- README's "zstd low"
+  # Archive text.
+  #
+  # The level numbers are picked from measurement, not from where they sit on
+  # the scale. What each one actually is:
+  #
+  #   -l 4  zstd:11, 4 MiB blocks
+  #   -l 8  lzma:9, 16 MiB blocks
+  #   -l 9  lzma:9, 64 MiB blocks
+  #
+  # On a 64 MiB text corpus that is 1.3 s / 5.8x, 12.9 s / 7.6x, 49 s / 7.8x.
+  # Balanced is 8 and not 7 because -l 7 (zstd:22, same 16 MiB blocks) comes
+  # out at 18.6 s / 7.2x -- beaten on both time and ratio. Archive stays for
+  # cold data: ratio saturates while cost per extra point explodes (~1 s per
+  # point at 4, ~180 s per point at 9). Numbers and method: bench/
+  # publish_read.exs.
   defp mkdwarfs_level(:hot), do: "4"
-  # zstd:level=22 -- mkdwarfs's own default
-  defp mkdwarfs_level(:balanced), do: "7"
-  # lzma:level=9 -- README's "lzma... rarely accessed"
+  defp mkdwarfs_level(:balanced), do: "8"
   defp mkdwarfs_level(:archive), do: "9"
 
   defp run_mkdwarfs(source_dir, archive_path, compression_profile) do
