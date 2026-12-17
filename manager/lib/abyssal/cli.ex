@@ -215,7 +215,7 @@ defmodule Abyssal.CLI do
   # trusting a publisher is copying its .pub file into
   # ABYSSAL_TRUSTED_KEYS_DIR on the verifying side.
   defp keygen(args) do
-    opts = parse(args, identity_key: :string)
+    opts = parse(args, identity_key: :string, passphrase_file: :string)
 
     case opts[:identity_key] do
       nil ->
@@ -223,23 +223,70 @@ defmodule Abyssal.CLI do
         System.halt(1)
 
       path ->
-        if File.exists?(path) do
-          IO.puts(:stderr, "keygen failed: #{path} already exists (refusing to overwrite a key)")
-          System.halt(1)
-        else
-          identity = Abyssal.Crypto.Identity.generate()
-          File.mkdir_p!(Path.dirname(path))
-          File.write!(path, Abyssal.Crypto.Identity.encode(identity.private))
-          File.chmod!(path, 0o600)
-          File.write!(path <> ".pub", Abyssal.Crypto.Identity.encode(identity.public))
+        cond do
+          File.exists?(path) ->
+            IO.puts(
+              :stderr,
+              "keygen failed: #{path} already exists (refusing to overwrite a key)"
+            )
 
-          IO.puts("identity key written:")
-          IO.puts("  private: #{path} (0600)")
-          IO.puts("  public:  #{path}.pub")
-          IO.puts("  key id:  #{identity.key_id}")
-          IO.puts(:stderr, "\nGive the .pub file to verifiers; keep the private key to yourself.")
-          System.halt(0)
+            System.halt(1)
+
+          true ->
+            passphrase = read_passphrase_file(opts[:passphrase_file])
+            identity = Abyssal.Crypto.Identity.generate()
+
+            case Abyssal.Crypto.Identity.write_private(path, identity.private, passphrase) do
+              :ok ->
+                File.write!(path <> ".pub", Abyssal.Crypto.Identity.encode(identity.public))
+
+                IO.puts("identity key written:")
+                IO.puts("  private: #{path} (0600#{if passphrase, do: ", encrypted", else: ""})")
+                IO.puts("  public:  #{path}.pub")
+                IO.puts("  key id:  #{identity.key_id}")
+
+                IO.puts(
+                  :stderr,
+                  "\nGive the .pub file to verifiers; keep the private key to yourself."
+                )
+
+                if passphrase do
+                  IO.puts(
+                    :stderr,
+                    "Encrypted: give the manager ABYSSAL_IDENTITY_PASSPHRASE_FILE (or _PASSPHRASE)."
+                  )
+                end
+
+                System.halt(0)
+
+              {:error, reason} ->
+                IO.puts(:stderr, "keygen failed: #{inspect(reason)}")
+                System.halt(1)
+            end
         end
+    end
+  end
+
+  # nil when not asked for; halts on a file that cannot be read, because
+  # silently writing an *unencrypted* key after --passphrase-file was passed
+  # is the kind of quiet failure that only shows up after a breach.
+  defp read_passphrase_file(nil), do: nil
+
+  defp read_passphrase_file(path) do
+    case File.read(path) do
+      {:ok, text} ->
+        case text |> String.trim_trailing("\n") |> String.trim_trailing("\r") do
+          "" ->
+            IO.puts(:stderr, "keygen failed: passphrase file #{path} is empty")
+            System.halt(1)
+
+          passphrase ->
+            passphrase
+        end
+
+      {:error, reason} ->
+        IO.puts(:stderr, "keygen failed: cannot read passphrase file #{path}: #{reason}")
+        System.halt(1)
     end
   end
 
@@ -502,7 +549,7 @@ defmodule Abyssal.CLI do
       unmount      --name NAME --version VERSION
       verify       --name NAME --version VERSION [--require-signature]
                    [--key HEX | --phrase "words..." | --shares HEX --shares HEX ...]
-      keygen       --identity-key PATH
+      keygen       --identity-key PATH [--passphrase-file FILE]
       recover-key  --phrase "words..." | --shares HEX --shares HEX ...
       demo         [--encrypt]
     """)

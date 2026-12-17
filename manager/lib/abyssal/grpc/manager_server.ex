@@ -310,6 +310,17 @@ defmodule Abyssal.Grpc.ManagerServer do
         {:error, {:identity_key_bad_size, path, got, expected}} ->
           {:failed_precondition, "identity key #{path} is #{got} bytes, expected #{expected}"}
 
+        {:error, :identity_key_locked} ->
+          {:failed_precondition,
+           "identity key is passphrase-encrypted: set ABYSSAL_IDENTITY_PASSPHRASE_FILE or ABYSSAL_IDENTITY_PASSPHRASE"}
+
+        {:error, :bad_passphrase} ->
+          {:failed_precondition,
+           "identity key passphrase is wrong (or the key file is corrupted)"}
+
+        {:error, :identity_key_corrupt} ->
+          {:failed_precondition, "identity key file is not a valid encrypted key"}
+
         # ABYSSAL_REQUIRE_SIGNATURE policy: the manager will not publish,
         # mount or read a dataset it cannot attribute.
         {:error, :signature_required} ->

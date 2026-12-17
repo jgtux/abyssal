@@ -231,4 +231,28 @@ defmodule Abyssal.Datasets.PublisherTest do
     assert manifest.signer_key_id == nil
     assert manifest.signature_alg == nil
   end
+
+  @tag :requires_mkdwarfs
+  test "publish with sign: true unlocks a passphrase-encrypted identity key" do
+    identity = IdentityFixture.install(passphrase: "correct horse")
+    source = Path.join(__DIR__, "../../../../testdata/hello") |> Path.expand()
+
+    assert {:ok, manifest} = Publisher.publish("hello", "v1", source, sign: true)
+
+    assert manifest.signer_key_id == identity.key_id
+    assert {:ok, sig} = Identity.decode(manifest.signature)
+    assert Identity.verify(Manifest.canonical_payload(manifest), sig, identity.public)
+  end
+
+  @tag :requires_mkdwarfs
+  test "publish with sign: true and a locked identity key says so instead of signing nothing" do
+    IdentityFixture.install(passphrase: "correct horse")
+    # The key file is encrypted and the manager has no passphrase configured.
+    IdentityFixture.put_env(:identity_passphrase_file, nil)
+    IdentityFixture.put_env(:identity_passphrase, nil)
+    source = Path.join(__DIR__, "../../../../testdata/hello") |> Path.expand()
+
+    assert {:error, :identity_key_locked} = Publisher.publish("hello", "v1", source, sign: true)
+    refute File.exists?(ReleaseStore.release_dir("hello", "v1"))
+  end
 end

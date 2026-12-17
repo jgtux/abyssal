@@ -51,6 +51,13 @@ config :abyssal,
   # `abyssal keygen` writes (its `.pub` sibling is read from the same
   # path + ".pub"). Nil = signing unavailable, which is the default.
   identity_key_path: System.get_env("ABYSSAL_IDENTITY_KEY"),
+  # Passphrase for a passphrase-encrypted identity key file: either the value
+  # itself or the path to a file holding it (the file is the better form --
+  # /proc/<pid>/environ is readable by the same user and an env var also
+  # leaks into crash dumps and children). Used only when the key file is
+  # encrypted; see Abyssal.Crypto.Identity.
+  identity_passphrase: System.get_env("ABYSSAL_IDENTITY_PASSPHRASE"),
+  identity_passphrase_file: System.get_env("ABYSSAL_IDENTITY_PASSPHRASE_FILE"),
   # Directory of <key_id>.pub files a verify trusts; nil means
   # ~/.abyssal/trusted. See Abyssal.Crypto.TrustedKeys.
   trusted_keys_dir: System.get_env("ABYSSAL_TRUSTED_KEYS_DIR"),
@@ -105,6 +112,8 @@ if config_env() == :test do
     # Same reasoning: a developer's real signing key must never end up in a
     # test publish. Tests that need one install a throwaway identity.
     identity_key_path: nil,
+    identity_passphrase: nil,
+    identity_passphrase_file: nil,
     trusted_keys_dir: nil,
     require_signature: false,
     auth_token: nil,

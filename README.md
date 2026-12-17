@@ -351,6 +351,19 @@ only revocation there is, and it makes *every* dataset that key ever signed
 `untrusted`. `abyssal keygen` and `Identity.load_private/1` warn when the
 private key file is readable by group/others -- chmod 600 it.
 
+The private key file can be passphrase-encrypted (PBKDF2-HMAC-SHA256, 600k
+iterations, then AES-256-GCM; the KDF parameters travel in the file):
+
+```sh
+./abyssal keygen --identity-key ~/.abyssal/id_ml-dsa-65 --passphrase-file ~/.abyssal/pass
+ABYSSAL_IDENTITY_PASSPHRASE_FILE=~/.abyssal/pass mix run --no-halt
+```
+
+Prefer the `_FILE` form to `ABYSSAL_IDENTITY_PASSPHRASE`: `/proc/<pid>/environ`
+is readable by the same user and an env var leaks into crash dumps and
+child processes. A locked key is never a silent skip: `publish --sign` is
+refused with `failed_precondition` naming the passphrase variable.
+
 Known limits: one identity per manager (every publish from it is signed by
 the same key); no rotation or revocation, so a leaked key can only be
 trusted or distrusted by editing the trusted keys directory; and a

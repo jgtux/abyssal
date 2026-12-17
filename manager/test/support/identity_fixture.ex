@@ -20,8 +20,25 @@ defmodule Abyssal.Test.IdentityFixture do
 
     identity = Identity.generate()
     key_path = Path.join(dir, "id_ml-dsa-65")
-    File.write!(key_path, Identity.encode(identity.private))
-    File.chmod!(key_path, 0o600)
+
+    # passphrase: "..." writes an encrypted key file and configures the
+    # passphrase the manager would unlock it with (via a file, the form the
+    # README recommends over the env var).
+    case Keyword.get(opts, :passphrase) do
+      nil ->
+        Identity.write_private(key_path, identity.private)
+
+      passphrase ->
+        Identity.write_private(key_path, identity.private, passphrase,
+          iterations: Keyword.get(opts, :iterations, 1_000)
+        )
+
+        passphrase_path = Path.join(dir, "identity_passphrase")
+        File.write!(passphrase_path, passphrase <> "\n")
+        File.chmod!(passphrase_path, 0o600)
+        put_env(:identity_passphrase_file, passphrase_path)
+    end
+
     File.write!(key_path <> ".pub", Identity.encode(identity.public))
 
     trusted_dir = Path.join(dir, "trusted")
